@@ -38,4 +38,6 @@ source "$_LIB_DIR/config.sh"
 # Logging functions
 source "$_LIB_DIR/log.sh"
 
+# Ulanzi / AWTRIX NG functions
+source "$_LIB_DIR/awtrix.sh"
 

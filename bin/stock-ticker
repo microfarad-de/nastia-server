@@ -1,0 +1,209 @@
+#!/bin/bash
+#
+# Retrieve stock market data and display it on AWTRIX NG
+#
+# This source file is part of the follwoing repository:
+# http://www.github.com/microfarad-de/nastia-server
+#
+# Please visit:
+#   http://www.microfarad.de
+#   http://www.github.com/microfarad-de
+#
+# Copyright (C) 2026 Karim Hraibi (khraibi@gmail.com)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+# Current directory where this script is located
+DIR=$(dirname $(readlink -f "$BASH_SOURCE"))
+
+# Include common configuration file
+source "$DIR/common.sh"
+
+
+# Stock ticker configuration parameters
+ENABLED="$CFG_STOCK_TICKER_ENABLED"
+SHOW_PRICE="$CFG_STOCK_TICKER_SHOW_PRICE"
+REPEAT="$CFG_STOCK_TICKER_REPEAT"
+LIFETIME="$CFG_STOCK_TICKER_LIFETIME"
+COLOR_UP="$CFG_STOCK_TICKER_COLOR_UP"
+COLOR_DOWN="$CFG_STOCK_TICKER_COLOR_DOWN"
+COLOR_TEXT="$CFG_STOCK_TICKER_COLOR_TEXT"
+FONT="$CFG_STOCK_TICKER_FONT"
+
+# Common configuration parameters:
+LOG="$CFG_LOG_DIR/stock-ticker.log"       # Main log file
+LOCK="$CFG_TMPFS_DIR/stock-ticker.lock"     # Semaphore lock
+
+
+# Global variables
+EXIT_CODE=0         # Script exit code
+APP="stock-ticker"  # AWTRUX app name
+
+
+
+# Print info message to log file
+function infoLog {
+  _infoLog "$1" "stock-ticker" "$LOG" "ed"
+}
+
+
+# Print warning message to log file
+function warningLog {
+  _warningLog "$1" "stock-ticker" "$LOG" "ecd"
+  EXIT_CODE=1
+}
+
+
+# Print error message to log file
+function errorLog {
+  _errorLog "$1" "stock-ticker" "$LOG" "ecd"
+  EXIT_CODE=1
+}
+
+
+# Main routine
+function main {
+  local symbol
+  local name
+  local payload
+  local result
+  local text='[]'
+  local i
+  local rv
+
+  # Validate configuration parameters
+  if [[ "$SHOW_PRICE" != "0" && "$SHOW_PRICE" != "1" ]]; then
+    errorLog "invalid STOCK_TICKER_SHOW_PRICE configuration"
+    return 1
+  fi
+
+  # Loop over configurations
+  for i in "${!CFG_STOCK_TICKER_CONFIG[@]}"; do
+    read -r symbol name <<< "${CFG_STOCK_TICKER_CONFIG[i]}"
+
+    if [[ -z "$symbol" ]]; then
+      errorLog "invalid configuration at index $i"
+      return 1
+    fi
+
+    # Use the stock symbol if no display name is configured
+    name="${name:-$symbol}"
+
+    # Retrieve stock market data
+    payload=$(timeout 30 python3 "$_LIB_DIR/stock-ticker.py" \
+      "$symbol" "$name" "$REPEAT" 0 "$LIFETIME" \
+      "$COLOR_UP" "$COLOR_DOWN" "$COLOR_TEXT" 2>> "$LOG")
+
+    rv=$?
+
+    if [[ $rv -ne 0 || -z "$payload" ]]; then
+      warningLog "$symbol: failed to retrieve stock data (exit code $rv)"
+      continue
+    fi
+
+    # Append stock data to the scrolling text
+    if ! result=$(jq -ce \
+      --argjson text "$text" \
+      --arg name "$name" \
+      --arg color "#$COLOR_TEXT" \
+      --arg showPrice "$SHOW_PRICE" '
+        if (.text | type) != "array" or (.text | length) != 2 then
+          error("invalid stock ticker payload")
+        else
+          .text |
+          if $showPrice == "0" then
+            .[0].text = ($name + " ")
+          else
+            .
+          end |
+          if ($text | length) == 0 then
+            .
+          else
+            $text + [{"text":" | ","color":$color}] + .
+          end
+        end
+      ' <<< "$payload" 2>> "$LOG"); then
+      warningLog "$symbol: failed to generate ticker text"
+      continue
+    fi
+
+    text="$result"
+
+    infoLog "$(jq -r '[.text[].text] | join("")' <<< "$payload")"
+  done
+
+  # Check whether stock data is available
+  if [[ "$text" == "[]" ]]; then
+    warningLog "no stock data available"
+    return 1
+  fi
+
+  # Generate AWTRIX app payload
+  if ! payload=$(jq -cn \
+    --argjson text "$text" \
+    --arg font "$FONT" \
+    --argjson repeat "$REPEAT" \
+    --argjson lifetime "$LIFETIME" '
+    {
+      text: $text,
+      font: $font,
+      repeat: $repeat,
+      lifetimeMs: $lifetime,
+      lifetimeExpiry: "mark"
+    }
+  ' 2>> "$LOG"); then
+    errorLog "failed to generate AWTRIX app payload"
+    return 1
+  fi
+
+  # Update AWTRIX app
+  if ! result=$(awtrixPushApp "$APP" "$payload" 2>&1); then
+    warningLog "failed to update AWTRIX app: $result"
+    return 1
+  fi
+
+  infoLog "updated app: $APP"
+
+  return 0
+}
+
+
+
+
+
+#################
+####  START  ####
+#################
+
+# Check whether stock ticker is enabled
+if [[ "$ENABLED" != "1" ]]; then
+  exit 0
+fi
+
+# Lock the semaphore
+if ! semaphoreLock "$LOCK"; then
+  warningLog "failed to lock semaphore"
+  exit $EXIT_CODE
+fi
+
+# Release the semaphore on exit
+trap 'semaphoreRelease "$LOCK"' EXIT
+trap 'exit 1' INT TERM
+
+# Update stock ticker
+main
+
+exit $EXIT_CODE
+

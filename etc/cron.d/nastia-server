@@ -28,8 +28,7 @@ MAILTO=""
 #    */10   *   *   *   *     pi    /opt/nastia-server/bin/photostream     > /dev/null
 #       0   2   *   *   Sun   pi    /opt/nastia-server/bin/check-images    > /dev/null
        27   3   *   *   *     pi    /opt/nastia-server/bin/monitor         > /dev/null
-#     */7   *   *   *   *     pi    /opt/nastia-server/bin/monitor speed-test > /dev/null
-#     */5   *   *   *   *     pi    /usr/local/bin/speedtest --simple      > /home/pi/cron-test 2>&1
+#     */5   *   *   *   *     pi    /opt/nastia-server/bin/stock-ticker    > /dev/null
 
 # Test job
 #     */1   *   *   *   *     pi    echo "$(date)  shell:$0  path:$PATH  mailto:$MAILTO  $(locale)" >> /home/pi/cron-test
