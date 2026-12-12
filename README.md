@@ -23,7 +23,10 @@ Unless individual source headers specify otherwise, the package is distributed u
 * Serial console [`serial-cli.py`](lib/serial-cli.py): Configurable serial console with optional timestamps, based on pyserial.
 * Ulanzi / [AWTRIX NG](https://blueforcer.github.io/awtrix-ng/):
   * [`stock-ticker`](bin/stock-ticker): Displays stock, ETF, index and cryptocurrency prices from Yahoo Finance in a single scrolling app with color-coded percentage changes and optional absolute prices.
+  * [`night-mode`](bin/night-mode): Switches the clock to a still red clock without app rotation during the configured night hours.
+  * [`fun-facts`](bin/fun-facts): Asks Claude (Claude Code CLI) for a random fun fact on a configurable topic, in a configurable language, and displays it as a scrolling app.
   * [`awtrix.sh`](lib/awtrix.sh): Common library providing AWTRIX NG HTTP API functions.
+  * [`awtrix-text.py`](lib/awtrix-text.py): Cleans up text for the clock: one line, typographic quotes and dashes as ASCII, only characters the fonts can draw.
 
 Central configuration is maintained in [`etc/nastia-server.conf`](etc/nastia-server.conf). Most scripts are scheduled through [`etc/cron.d/nastia-server`](etc/cron.d/nastia-server).
 
@@ -31,6 +34,7 @@ Central configuration is maintained in [`etc/nastia-server.conf`](etc/nastia-ser
 
 * `sudo apt-get install rsync imagemagick libimage-exiftool-perl lynx msmtp python3 python3-pip speedtest-cli curl jq`
 * `sudo pip3 install pyserial yfinance --break-system-packages`
+* `fun-facts`: [Claude Code](https://claude.com/claude-code) CLI, logged in as the user that runs the script
 
 ## Installation
 

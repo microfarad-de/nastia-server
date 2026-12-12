@@ -19,6 +19,10 @@
 # The hours are evaluated in the clock's own time zone. Settings are only
 # sent to the clock when they differ from the wanted mode.
 #
+# The mode the clock is in ("on" or "off") is written to STATE for other
+# scripts (fun-facts pauses during night mode). The file is removed when
+# night mode is disabled, and like the override it does not survive a reboot.
+#
 # This source file is part of the follwoing repository:
 # http://www.github.com/microfarad-de/nastia-server
 #
@@ -59,6 +63,7 @@ TIME_COLOR="$CFG_AWTRIX_NIGHT_MODE_TIME_COLOR"
 LOG="$CFG_LOG_DIR/night-mode.log"       # Main log file
 LOCK="$CFG_TMPFS_DIR/night-mode.lock"   # Semaphore lock
 OVERRIDE="$CFG_TMPFS_DIR/night-mode.override"  # Manual override state
+STATE="$CFG_TMPFS_DIR/night-mode.state"        # Current mode, read by other scripts
 
 
 # Global variables
@@ -232,6 +237,9 @@ function main {
     infoLog "night mode $mode"
   fi
 
+  # The clock is in the wanted mode now: publish it for other scripts
+  echo "$mode" > "$STATE"
+
   # In night mode, keep the clock on screen (rotation is off)
   if [[ "$mode" == "on" ]]; then
     if ! device=$(awtrixGetDevice 2>&1); then
@@ -266,8 +274,10 @@ MODE="$1"
 
 case "$MODE" in
   "")
-    # Scheduled run: only if enabled
+    # Scheduled run: only if enabled; drop the state so that other
+    # scripts don't pause for a night mode that no longer runs
     if [[ "$ENABLED" != "1" ]]; then
+      rm -f "$STATE"
       exit 0
     fi
     ;;

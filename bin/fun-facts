@@ -1,0 +1,297 @@
+#!/bin/bash
+#
+# Ask Claude for a random fun fact and display it on AWTRIX NG
+#
+# This source file is part of the follwoing repository:
+# http://www.github.com/microfarad-de/nastia-server
+#
+# Please visit:
+#   http://www.microfarad.de
+#   http://www.github.com/microfarad-de
+#
+# Copyright (C) 2026 Karim Hraibi (khraibi@gmail.com)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+# Current directory where this script is located
+DIR=$(dirname $(readlink -f "$BASH_SOURCE"))
+
+# Include common configuration file
+source "$DIR/common.sh"
+
+# Count and cut characters, not bytes: facts may contain umlauts (cron runs with LANG unset)
+export LC_ALL=C.UTF-8
+
+
+# Fun facts configuration parameters
+ENABLED="$CFG_AWTRIX_FUN_FACTS_ENABLED"
+CLAUDE="$CFG_AWTRIX_FUN_FACTS_CLAUDE"
+MODEL="$CFG_AWTRIX_FUN_FACTS_MODEL"
+LANGUAGE="$CFG_AWTRIX_FUN_FACTS_LANGUAGE"
+TOPICS="$CFG_AWTRIX_FUN_FACTS_TOPICS"
+MAX_LENGTH="$CFG_AWTRIX_FUN_FACTS_MAX_LENGTH"
+HISTORY_SIZE="$CFG_AWTRIX_FUN_FACTS_HISTORY_SIZE"
+REPEAT="$CFG_AWTRIX_FUN_FACTS_REPEAT"
+FONT="$CFG_AWTRIX_FUN_FACTS_FONT"
+COLOR="$CFG_AWTRIX_FUN_FACTS_COLOR"
+ICON="$CFG_AWTRIX_FUN_FACTS_ICON"
+
+# Common configuration parameters:
+LOG="$CFG_LOG_DIR/fun-facts.log"              # Main log file
+LOCK="$CFG_TMPFS_DIR/fun-facts.lock"          # Semaphore lock
+HISTORY="$CFG_TMP_DIR/fun-facts.history"      # Facts shown so far (survives reboots)
+NIGHT_STATE="$CFG_TMPFS_DIR/night-mode.state" # Written by night-mode: "on" or "off"
+
+
+# Global variables
+EXIT_CODE=0         # Script exit code
+APP="fun-facts"     # AWTRIX app name
+ATTEMPTS=3          # Claude requests per run until a fact fits MAX_LENGTH
+CLAUDE_TIMEOUT=120  # Seconds per Claude request
+HISTORY_KEEP=500    # Lines kept in the history file
+
+
+
+# Print info message to log file
+function infoLog {
+  _infoLog "$1" "fun-facts" "$LOG" "ed"
+}
+
+
+# Print warning message to log file
+# Not sent to the common log: warnings are transient (clock offline, rebooting or
+# busy; Claude unavailable or rate limited) and the next cron run retries, so they
+# are not worth the daily status report. Errors (invalid configuration) still are.
+function warningLog {
+  _warningLog "$1" "fun-facts" "$LOG" "ed"
+  EXIT_CODE=1
+}
+
+
+# Print error message to log file
+function errorLog {
+  _errorLog "$1" "fun-facts" "$LOG" "ecd"
+  EXIT_CODE=1
+}
+
+
+# Ask Claude for a fun fact about a topic
+# Prints the fact as a single line of text
+function askClaude {
+  local topic="$1"
+  local recent="$2"
+  local prompt
+  local raw
+  local rv
+
+  # Models count words better than characters and tend to overshoot, so ask for
+  # about three quarters of the limit, in words (about 6 characters each)
+  prompt="Give me one surprising, true and little-known fact about ${topic}.
+Rules: write it in ${LANGUAGE}, one short sentence of at most $(( MAX_LENGTH * 3 / 4 / 6 )) words
+(under $(( MAX_LENGTH * 3 / 4 )) characters), plain text (no emoji, no markdown),
+no intro, no hashtags. Output only the fact itself."
+
+  if [[ -n "$recent" ]]; then
+    prompt+="
+Do not repeat or rephrase any of these recent facts:
+${recent}"
+  fi
+
+  # Run outside the repository so its CLAUDE.md is not loaded; no tools, no MCP
+  # servers and no saved session: this is a single question and answer.
+  raw=$(cd "$CFG_TMPFS_DIR" && timeout "$CLAUDE_TIMEOUT" "$CLAUDE" -p "$prompt" \
+    --model "$MODEL" \
+    --tools "" \
+    --strict-mcp-config \
+    --no-session-persistence \
+    --output-format text 2>> "$LOG")
+
+  rv=$?
+
+  if [[ $rv -ne 0 || -z "$raw" ]]; then
+    warningLog "claude request failed (exit code $rv)"
+    return 1
+  fi
+
+  # One line of characters the clock can draw (umlauts are kept, typographic
+  # quotes become ASCII ones), without quotes around the whole fact
+  printf '%s' "$raw" \
+    | python3 "$_LIB_DIR/awtrix-text.py" \
+    | sed -E 's/^"([^"]*)"$/\1/'
+}
+
+
+# Main routine
+function main {
+  local topic
+  local recent=""
+  local fact=""
+  local topics
+  local candidate
+  local payload
+  local result
+  local i
+
+  # Validate configuration parameters
+  if [[ ! "$MAX_LENGTH" =~ ^[0-9]+$ || "$MAX_LENGTH" -lt 20 ]]; then
+    errorLog "invalid AWTRIX_FUN_FACTS_MAX_LENGTH configuration"
+    return 1
+  fi
+
+  if [[ ! "$HISTORY_SIZE" =~ ^[0-9]+$ ]]; then
+    errorLog "invalid AWTRIX_FUN_FACTS_HISTORY_SIZE configuration"
+    return 1
+  fi
+
+  if [[ -z "$LANGUAGE" ]]; then
+    errorLog "invalid AWTRIX_FUN_FACTS_LANGUAGE configuration"
+    return 1
+  fi
+
+  read -r -a topics <<< "$TOPICS"
+
+  if [[ ${#topics[@]} -eq 0 ]]; then
+    errorLog "no AWTRIX_FUN_FACTS_TOPICS configured"
+    return 1
+  fi
+
+  # Pause during night mode: the app rotation is off, nobody would see the fact.
+  # Without a state file (night mode disabled or not run yet) there is no pause.
+  # Not logged: it is expected every night (night-mode.log has the switch times).
+  if [[ -f "$NIGHT_STATE" && "$(< "$NIGHT_STATE")" == "on" ]]; then
+    return 0
+  fi
+
+  # Check that the clock is online and its display is on, before asking Claude
+  if ! result=$(awtrixGetDisplay 2>&1); then
+    warningLog "clock offline: $result"
+    return 1
+  fi
+
+  if [[ "$(jq -r '.power' <<< "$result" 2>> "$LOG")" != "true" ]]; then
+    infoLog "display off, skipped"
+    return 0
+  fi
+
+  # Find the Claude Code CLI (cron's PATH does not include ~/.local/bin)
+  if [[ -z "$CLAUDE" ]]; then
+    CLAUDE=$(command -v claude || echo "$HOME/.local/bin/claude")
+  fi
+
+  if [[ ! -x "$CLAUDE" ]]; then
+    errorLog "claude not found: $CLAUDE"
+    return 1
+  fi
+
+  # Pick a random topic so the facts stay varied; "_" joins words of one topic
+  topic="${topics[RANDOM % ${#topics[@]}]}"
+  topic="${topic//_/ }"
+
+  # Recent facts, so Claude does not repeat itself
+  if [[ "$HISTORY_SIZE" -gt 0 && -f "$HISTORY" ]]; then
+    recent=$(tail -n "$HISTORY_SIZE" "$HISTORY")
+  fi
+
+  # Ask until a fact fits; Claude does not always respect the length limit
+  for (( i = 1; i <= ATTEMPTS; i++ )); do
+    candidate=$(askClaude "$topic" "$recent") || continue
+
+    if [[ -z "$candidate" ]]; then
+      warningLog "claude returned no usable text"
+      continue
+    fi
+
+    fact="$candidate"
+
+    if [[ ${#fact} -le $MAX_LENGTH ]]; then
+      break
+    fi
+
+    infoLog "too long (${#fact} > $MAX_LENGTH), attempt $i: $fact"
+  done
+
+  if [[ -z "$fact" ]]; then
+    warningLog "no fact received"
+    return 1
+  fi
+
+  # Still too long after all attempts: cut at the last space and mark the cut
+  if [[ ${#fact} -gt $MAX_LENGTH ]]; then
+    fact="${fact:0:$(( MAX_LENGTH - 3 ))}"
+    fact="${fact% *}..."
+  fi
+
+  # Generate AWTRIX app payload
+  if ! payload=$(jq -cn \
+    --arg text "$fact" \
+    --arg color "#$COLOR" \
+    --arg font "$FONT" \
+    --arg icon "$ICON" \
+    --argjson repeat "$REPEAT" '
+    {
+      text: [{text: $text, color: $color}],
+      font: $font,
+      repeat: $repeat
+    }
+    + (if $icon == "" then {} else {icon: $icon} end)
+  ' 2>> "$LOG"); then
+    errorLog "failed to generate AWTRIX app payload"
+    return 1
+  fi
+
+  # Update AWTRIX app
+  if ! result=$(awtrixPushApp "$APP" "$payload" 2>&1); then
+    warningLog "failed to update AWTRIX app: $result"
+    return 1
+  fi
+
+  infoLog "$topic: $fact"
+
+  # Remember the fact; keep the history file small
+  echo "$fact" >> "$HISTORY"
+  if [[ $(wc -l < "$HISTORY") -gt $HISTORY_KEEP ]]; then
+    tail -n "$HISTORY_KEEP" "$HISTORY" > "$HISTORY.tmp" && mv "$HISTORY.tmp" "$HISTORY"
+  fi
+
+  return 0
+}
+
+
+
+
+
+#################
+####  START  ####
+#################
+
+# Check whether fun facts are enabled
+if [[ "$ENABLED" != "1" ]]; then
+  exit 0
+fi
+
+# Lock the semaphore
+if ! semaphoreLock "$LOCK"; then
+  warningLog "failed to lock semaphore"
+  exit $EXIT_CODE
+fi
+
+# Release the semaphore on exit
+trap 'semaphoreRelease "$LOCK"' EXIT
+trap 'exit 1' INT TERM
+
+# Show a new fun fact
+main
+
+exit $EXIT_CODE
