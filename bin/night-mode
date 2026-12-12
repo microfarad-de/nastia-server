@@ -84,8 +84,11 @@ function infoLog {
 
 
 # Print warning message to log file
+# Not sent to the common log: warnings are transient (clock offline, rebooting or
+# busy; quote lookup failed) and the next cron run retries, so they are not worth
+# the daily status report. Errors (invalid configuration) still are.
 function warningLog {
-  _warningLog "$1" "night-mode" "$LOG" "ecd"
+  _warningLog "$1" "night-mode" "$LOG" "ed"
   EXIT_CODE=1
 }
 
