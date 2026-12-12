@@ -1,0 +1,292 @@
+#!/bin/bash
+#
+# Switch AWTRIX NG between day mode and night mode
+#
+# Night mode shows a still clock: no app rotation, no transitions, a steady
+# colon, no seconds and a configurable clock color. Day mode restores app
+# rotation and the animated clock.
+#
+# Usage: night-mode [on|off|auto]
+#   (no argument)  apply the mode for the current hour, as configured by
+#                  AWTRIX_NIGHT_START and AWTRIX_NIGHT_END (run by cron)
+#   on             force night mode until the next scheduled change
+#   off            force day mode until the next scheduled change
+#   auto           cancel a manual override and follow the schedule
+#
+# A manual override ends when the scheduled mode changes (at START or END),
+# after OVERRIDE_MAX_AGE seconds, or when the server reboots.
+#
+# The hours are evaluated in the clock's own time zone. Settings are only
+# sent to the clock when they differ from the wanted mode.
+#
+# This source file is part of the follwoing repository:
+# http://www.github.com/microfarad-de/nastia-server
+#
+# Please visit:
+#   http://www.microfarad.de
+#   http://www.github.com/microfarad-de
+#
+# Copyright (C) 2026 Karim Hraibi (khraibi@gmail.com)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+# Current directory where this script is located
+DIR=$(dirname $(readlink -f "$BASH_SOURCE"))
+
+# Include common configuration file
+source "$DIR/common.sh"
+
+
+# Night mode configuration parameters
+ENABLED="$CFG_AWTRIX_NIGHT_ENABLED"
+START="$CFG_AWTRIX_NIGHT_START"
+END="$CFG_AWTRIX_NIGHT_END"
+TIME_COLOR="$CFG_AWTRIX_NIGHT_TIME_COLOR"
+
+# Common configuration parameters:
+LOG="$CFG_LOG_DIR/night-mode.log"       # Main log file
+LOCK="$CFG_TMPFS_DIR/night-mode.lock"   # Semaphore lock
+OVERRIDE="$CFG_TMPFS_DIR/night-mode.override"  # Manual override state
+
+
+# Global variables
+EXIT_CODE=0       # Script exit code
+CLOCK_APP="Time"  # App shown in night mode
+OVERRIDE_MAX_AGE=86400  # Maximum age of a manual override in seconds
+
+# Day mode settings
+DAY_SETTINGS='{
+  "autoTransition": true,
+  "transitionDurationMs": 1000,
+  "timeSeparatorMode": "pulse",
+  "timeShowSeconds": true,
+  "timeColor": null
+}'
+
+
+
+# Print info message to log file
+function infoLog {
+  _infoLog "$1" "night-mode" "$LOG" "ed"
+}
+
+
+# Print warning message to log file
+function warningLog {
+  _warningLog "$1" "night-mode" "$LOG" "ecd"
+  EXIT_CODE=1
+}
+
+
+# Print error message to log file
+function errorLog {
+  _errorLog "$1" "night-mode" "$LOG" "ecd"
+  EXIT_CODE=1
+}
+
+
+# Check that a value is an hour between 0 and 23
+function isHour {
+  [[ "$1" =~ ^[0-9]{1,2}$ ]] && (( 10#$1 <= 23 ))
+}
+
+
+# Print "on" if the given hour lies within the night window, otherwise "off"
+function nightState {
+  local hour=$(( 10#$1 ))
+  local start=$(( 10#$START ))
+  local end=$(( 10#$END ))
+
+  if (( start <= end )); then
+    (( hour >= start && hour < end )) && echo "on" || echo "off"
+  else
+    (( hour >= start || hour < end )) && echo "on" || echo "off"
+  fi
+}
+
+
+# Main routine
+function main {
+  local command="$1"
+  local mode
+  local scheduled
+  local omode oscheduled otime
+  local now
+  local target
+  local current
+  local system
+  local tz
+  local hour
+  local device
+  local app
+  local result
+
+  # Validate configuration parameters
+  if ! isHour "$START" || ! isHour "$END"; then
+    errorLog "invalid AWTRIX_NIGHT_START or AWTRIX_NIGHT_END configuration"
+    return 1
+  fi
+
+  if [[ ! "$TIME_COLOR" =~ ^[0-9A-Fa-f]{6}$ ]]; then
+    errorLog "invalid AWTRIX_NIGHT_TIME_COLOR configuration"
+    return 1
+  fi
+
+  # Determine the scheduled mode from the clock's local time
+  if ! system=$(awtrixGetSystem 2>&1); then
+    warningLog "failed to read AWTRIX system settings: $system"
+    return 1
+  fi
+
+  tz=$(jq -r '.tz // empty' <<< "$system" 2>> "$LOG")
+
+  if [[ -z "$tz" ]]; then
+    warningLog "no time zone in AWTRIX system settings, using local time"
+    hour=$(date +%H)
+  else
+    hour=$(TZ="$tz" date +%H)
+  fi
+
+  scheduled=$(nightState "$hour")
+  now=$(date +%s)
+
+  # Determine the wanted mode
+  case "$command" in
+    on|off)
+      # Manual override, kept until the scheduled mode changes
+      mode="$command"
+      echo "$mode $scheduled $now" > "$OVERRIDE"
+      infoLog "manual override: night mode $mode"
+      ;;
+    auto)
+      mode="$scheduled"
+      if [[ -f "$OVERRIDE" ]]; then
+        rm -f "$OVERRIDE"
+        infoLog "manual override cancelled"
+      fi
+      ;;
+    *)
+      mode="$scheduled"
+      if [[ -f "$OVERRIDE" ]]; then
+        read -r omode oscheduled otime < "$OVERRIDE"
+        if [[ "$omode" =~ ^(on|off)$ && "$oscheduled" == "$scheduled" \
+              && "$otime" =~ ^[0-9]+$ ]] && (( now - otime < OVERRIDE_MAX_AGE )); then
+          mode="$omode"
+        else
+          rm -f "$OVERRIDE"
+          infoLog "manual override ended, following the schedule"
+        fi
+      fi
+      ;;
+  esac
+
+  # Wanted settings
+  if [[ "$mode" == "on" ]]; then
+    target=$(jq -cn --arg color "#${TIME_COLOR^^}" '{
+      autoTransition: false,
+      transitionDurationMs: 0,
+      timeSeparatorMode: "steady",
+      timeShowSeconds: false,
+      timeColor: $color
+    }')
+  else
+    target=$(jq -c . <<< "$DAY_SETTINGS")
+  fi
+
+  # Read the current settings
+  if ! current=$(awtrixGetSettings 2>&1); then
+    warningLog "failed to read AWTRIX settings: $current"
+    return 1
+  fi
+
+  # Update the settings if any of them differ (colors compared case-insensitively)
+  if ! jq -en --argjson c "$current" --argjson t "$target" '
+      $t | to_entries | all(
+        .value as $v | $c[.key] as $x |
+        if ($v | type) == "string" and ($x | type) == "string"
+        then ($v | ascii_upcase) == ($x | ascii_upcase)
+        else $v == $x
+        end
+      )
+    ' > /dev/null 2>> "$LOG"; then
+    if ! result=$(awtrixSetSettings "$target" 2>&1); then
+      warningLog "failed to update AWTRIX settings: $result"
+      return 1
+    fi
+
+    infoLog "night mode $mode"
+  fi
+
+  # In night mode, keep the clock on screen (rotation is off)
+  if [[ "$mode" == "on" ]]; then
+    if ! device=$(awtrixGetDevice 2>&1); then
+      warningLog "failed to read AWTRIX device information: $device"
+      return 1
+    fi
+
+    app=$(jq -r '.currentApp // empty' <<< "$device" 2>> "$LOG")
+
+    if [[ "$app" != "$CLOCK_APP" ]]; then
+      if ! result=$(awtrixSwitchApp "$CLOCK_APP" 2>&1); then
+        warningLog "failed to switch to $CLOCK_APP: $result"
+        return 1
+      fi
+
+      infoLog "switched from ${app:-unknown} to $CLOCK_APP"
+    fi
+  fi
+
+  return 0
+}
+
+
+
+
+
+#################
+####  START  ####
+#################
+
+MODE="$1"
+
+case "$MODE" in
+  "")
+    # Scheduled run: only if enabled
+    if [[ "$ENABLED" != "1" ]]; then
+      exit 0
+    fi
+    ;;
+  on|off|auto)
+    ;;
+  *)
+    echo "Usage: $(basename "$0") [on|off|auto]" >&2
+    exit 2
+    ;;
+esac
+
+# Lock the semaphore
+if ! semaphoreLock "$LOCK"; then
+  warningLog "failed to lock semaphore"
+  exit $EXIT_CODE
+fi
+
+# Release the semaphore on exit
+trap 'semaphoreRelease "$LOCK"' EXIT
+trap 'exit 1' INT TERM
+
+# Apply day or night mode
+main "$MODE"
+
+exit $EXIT_CODE

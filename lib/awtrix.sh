@@ -120,6 +120,12 @@ function awtrixSetSettings {
 }
 
 
+# Retrieve system (hardware, network, time zone) settings
+function awtrixGetSystem {
+  _awtrixRequest GET "system"
+}
+
+
 # Retrieve display settings
 function awtrixGetDisplay {
   _awtrixRequest GET "display"

@@ -29,6 +29,7 @@ MAILTO=""
 #       0   2   *   *   Sun   pi    /opt/nastia-server/bin/check-images    > /dev/null
        27   3   *   *   *     pi    /opt/nastia-server/bin/monitor         > /dev/null
 #     */5   *   *   *   *     pi    /opt/nastia-server/bin/stock-ticker    > /dev/null
+#       0   *   *   *   *     pi    /opt/nastia-server/bin/night-mode      > /dev/null
 
 # Test job
 #     */1   *   *   *   *     pi    echo "$(date)  shell:$0  path:$PATH  mailto:$MAILTO  $(locale)" >> /home/pi/cron-test
