@@ -42,24 +42,27 @@ MODEL="$CFG_AWTRIX_FUN_FACTS_MODEL"
 LANGUAGE="$CFG_AWTRIX_FUN_FACTS_LANGUAGE"
 TOPICS="$CFG_AWTRIX_FUN_FACTS_TOPICS"
 MAX_LENGTH="$CFG_AWTRIX_FUN_FACTS_MAX_LENGTH"
-HISTORY_SIZE="$CFG_AWTRIX_FUN_FACTS_HISTORY_SIZE"
 REPEAT="$CFG_AWTRIX_FUN_FACTS_REPEAT"
 FONT="$CFG_AWTRIX_FUN_FACTS_FONT"
 COLOR="$CFG_AWTRIX_FUN_FACTS_COLOR"
-ICON="$CFG_AWTRIX_FUN_FACTS_ICON"
 
 # Common configuration parameters:
 LOG="$CFG_LOG_DIR/fun-facts.log"              # Main log file
 LOCK="$CFG_TMPFS_DIR/fun-facts.lock"          # Semaphore lock
 HISTORY="$CFG_TMP_DIR/fun-facts.history"      # Facts shown so far (survives reboots)
 NIGHT_STATE="$CFG_TMPFS_DIR/night-mode.state" # Written by night-mode: "on" or "off"
+ICON_FILE="$DIR/../share/awtrix/icons/fun-facts.gif"  # Uploaded to the clock if missing there
 
 
 # Global variables
 EXIT_CODE=0         # Script exit code
 APP="fun-facts"     # AWTRIX app name
+ICON="fun-facts"    # Icon name on the clock (/ICONS/fun-facts.gif): a light bulb
+ICON_MODE="push"    # The scrolling text pushes the icon out and uses the full width
+HOLD_MS=2000        # Pause in ms before the text starts scrolling, so the icon is seen
 ATTEMPTS=3          # Claude requests per run until a fact fits MAX_LENGTH
 CLAUDE_TIMEOUT=120  # Seconds per Claude request
+HISTORY_SIZE=60     # Recent facts sent to Claude to avoid repetitions
 HISTORY_KEEP=500    # Lines kept in the history file
 
 
@@ -87,27 +90,12 @@ function errorLog {
 }
 
 
-# Ask Claude for a fun fact about a topic
-# Prints the fact as a single line of text
+# Send a prompt to Claude
+# Prints the answer as a single line of text
 function askClaude {
-  local topic="$1"
-  local recent="$2"
-  local prompt
+  local prompt="$1"
   local raw
   local rv
-
-  # Models count words better than characters and tend to overshoot, so ask for
-  # about three quarters of the limit, in words (about 6 characters each)
-  prompt="Give me one surprising, true and little-known fact about ${topic}.
-Rules: write it in ${LANGUAGE}, one short sentence of at most $(( MAX_LENGTH * 3 / 4 / 6 )) words
-(under $(( MAX_LENGTH * 3 / 4 )) characters), plain text (no emoji, no markdown),
-no intro, no hashtags. Output only the fact itself."
-
-  if [[ -n "$recent" ]]; then
-    prompt+="
-Do not repeat or rephrase any of these recent facts:
-${recent}"
-  fi
 
   # Run outside the repository so its CLAUDE.md is not loaded; no tools, no MCP
   # servers and no saved session: this is a single question and answer.
@@ -133,6 +121,29 @@ ${recent}"
 }
 
 
+# Upload the icon if the clock does not have it (new clock, factory reset)
+function checkIcon {
+  local files
+  local result
+
+  if ! files=$(awtrixListFiles "/ICONS" 2>&1); then
+    warningLog "failed to list icons on the clock: $files"
+    return 1
+  fi
+
+  if jq -e --arg name "$ICON.gif" 'any(.files[]?; .name == $name)' <<< "$files" > /dev/null 2>> "$LOG"; then
+    return 0
+  fi
+
+  if ! result=$(awtrixUploadIcon "$ICON_FILE" 2>&1); then
+    warningLog "failed to upload icon $ICON.gif: $result"
+    return 1
+  fi
+
+  infoLog "uploaded icon $ICON.gif"
+}
+
+
 # Main routine
 function main {
   local topic
@@ -140,6 +151,8 @@ function main {
   local fact=""
   local topics
   local candidate
+  local prompt
+  local target
   local payload
   local result
   local i
@@ -147,11 +160,6 @@ function main {
   # Validate configuration parameters
   if [[ ! "$MAX_LENGTH" =~ ^[0-9]+$ || "$MAX_LENGTH" -lt 20 ]]; then
     errorLog "invalid AWTRIX_FUN_FACTS_MAX_LENGTH configuration"
-    return 1
-  fi
-
-  if [[ ! "$HISTORY_SIZE" =~ ^[0-9]+$ ]]; then
-    errorLog "invalid AWTRIX_FUN_FACTS_HISTORY_SIZE configuration"
     return 1
   fi
 
@@ -200,13 +208,37 @@ function main {
   topic="${topic//_/ }"
 
   # Recent facts, so Claude does not repeat itself
-  if [[ "$HISTORY_SIZE" -gt 0 && -f "$HISTORY" ]]; then
+  if [[ -f "$HISTORY" ]]; then
     recent=$(tail -n "$HISTORY_SIZE" "$HISTORY")
   fi
 
-  # Ask until a fact fits; Claude does not always respect the length limit
+  # Models count words better than characters and tend to overshoot, so ask for
+  # about three quarters of the limit, in words (about 6 characters each)
+  target="at most $(( MAX_LENGTH * 3 / 4 / 6 )) words (under $(( MAX_LENGTH * 3 / 4 )) characters)"
+
+  prompt="Give me one surprising, true and little-known fact about ${topic}.
+Rules: write it in ${LANGUAGE}, one short sentence of ${target},
+plain text (no emoji, no markdown), no intro, no hashtags.
+The fact must be understandable on its own and stated accurately. Output only the fact itself."
+
+  if [[ -n "$recent" ]]; then
+    prompt+="
+Do not repeat or rephrase any of these recent facts:
+${recent}"
+  fi
+
+  # Ask until a fact fits; Claude does not always respect the length limit.
+  # A fact that is too long is not thrown away: the next attempt shortens it.
   for (( i = 1; i <= ATTEMPTS; i++ )); do
-    candidate=$(askClaude "$topic" "$recent") || continue
+    if [[ -n "$fact" ]]; then
+      prompt="Shorten this fact to one sentence of ${target}. Keep it in ${LANGUAGE},
+keep its meaning and keep it true. It must stay understandable on its own and accurate.
+Plain text, no intro. Output only the shortened fact.
+
+${fact}"
+    fi
+
+    candidate=$(askClaude "$prompt") || continue
 
     if [[ -z "$candidate" ]]; then
       warningLog "claude returned no usable text"
@@ -233,19 +265,26 @@ function main {
     fact="${fact% *}..."
   fi
 
+  # Make sure the clock has the icon; without it the app is shown without icon
+  checkIcon
+
   # Generate AWTRIX app payload
   if ! payload=$(jq -cn \
     --arg text "$fact" \
     --arg color "#$COLOR" \
     --arg font "$FONT" \
     --arg icon "$ICON" \
-    --argjson repeat "$REPEAT" '
+    --arg iconMode "$ICON_MODE" \
+    --argjson repeat "$REPEAT" \
+    --argjson holdMs "$HOLD_MS" '
     {
       text: [{text: $text, color: $color}],
       font: $font,
-      repeat: $repeat
+      repeat: $repeat,
+      scroll: {holdMs: $holdMs},
+      icon: $icon,
+      iconMode: $iconMode
     }
-    + (if $icon == "" then {} else {icon: $icon} end)
   ' 2>> "$LOG"); then
     errorLog "failed to generate AWTRIX app payload"
     return 1

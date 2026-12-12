@@ -100,6 +100,27 @@ function awtrixDismissNotification {
 }
 
 
+# List the files in a folder on the clock (default /ICONS)
+function awtrixListFiles {
+  local dir="${1:-/ICONS}"
+
+  _awtrixRequest GET "files" -G --data-urlencode "dir=$dir"
+}
+
+
+# Upload an icon (GIF or JPEG) into /ICONS; a file with the same name is overwritten
+# Not via _awtrixRequest: a multipart upload must not get the JSON content type
+function awtrixUploadIcon {
+  local file="$1"
+
+  curl --fail-with-body --silent --show-error \
+    --connect-timeout "$CFG_AWTRIX_HTTP_CONNECT_TIMEOUT" \
+    --max-time "$CFG_AWTRIX_HTTP_TIMEOUT" \
+    -F "file=@$file" \
+    "${CFG_AWTRIX_HTTP_URL%/}/api/v1/files"
+}
+
+
 # Retrieve device information and statistics
 function awtrixGetDevice {
   _awtrixRequest GET "device"

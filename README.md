@@ -24,7 +24,7 @@ Unless individual source headers specify otherwise, the package is distributed u
 * Ulanzi / [AWTRIX NG](https://blueforcer.github.io/awtrix-ng/):
   * [`stock-ticker`](bin/stock-ticker): Displays stock, ETF, index and cryptocurrency prices from Yahoo Finance in a single scrolling app with color-coded percentage changes and optional absolute prices.
   * [`night-mode`](bin/night-mode): Switches the clock to a still red clock without app rotation during the configured night hours.
-  * [`fun-facts`](bin/fun-facts): Asks Claude (Claude Code CLI) for a random fun fact on a configurable topic, in a configurable language, and displays it as a scrolling app.
+  * [`fun-facts`](bin/fun-facts): Asks Claude (Claude Code CLI) for a random fun fact on a configurable topic, in a configurable language, and displays it as a scrolling app with a light bulb icon ([`share/awtrix/icons`](share/awtrix/icons)).
   * [`awtrix.sh`](lib/awtrix.sh): Common library providing AWTRIX NG HTTP API functions.
   * [`awtrix-text.py`](lib/awtrix-text.py): Cleans up text for the clock: one line, typographic quotes and dashes as ASCII, only characters the fonts can draw.
 
