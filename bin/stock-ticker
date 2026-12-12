@@ -33,14 +33,14 @@ source "$DIR/common.sh"
 
 
 # Stock ticker configuration parameters
-ENABLED="$CFG_STOCK_TICKER_ENABLED"
-SHOW_PRICE="$CFG_STOCK_TICKER_SHOW_PRICE"
-REPEAT="$CFG_STOCK_TICKER_REPEAT"
-LIFETIME="$CFG_STOCK_TICKER_LIFETIME"
-COLOR_UP="$CFG_STOCK_TICKER_COLOR_UP"
-COLOR_DOWN="$CFG_STOCK_TICKER_COLOR_DOWN"
-COLOR_TEXT="$CFG_STOCK_TICKER_COLOR_TEXT"
-FONT="$CFG_STOCK_TICKER_FONT"
+ENABLED="$CFG_AWTRIX_STOCK_TICKER_ENABLED"
+SHOW_PRICE="$CFG_AWTRIX_STOCK_TICKER_SHOW_PRICE"
+REPEAT="$CFG_AWTRIX_STOCK_TICKER_REPEAT"
+LIFETIME="$CFG_AWTRIX_STOCK_TICKER_LIFETIME"
+COLOR_UP="$CFG_AWTRIX_STOCK_TICKER_COLOR_UP"
+COLOR_DOWN="$CFG_AWTRIX_STOCK_TICKER_COLOR_DOWN"
+COLOR_TEXT="$CFG_AWTRIX_STOCK_TICKER_COLOR_TEXT"
+FONT="$CFG_AWTRIX_STOCK_TICKER_FONT"
 
 # Common configuration parameters:
 LOG="$CFG_LOG_DIR/stock-ticker.log"       # Main log file
@@ -85,13 +85,13 @@ function main {
 
   # Validate configuration parameters
   if [[ "$SHOW_PRICE" != "0" && "$SHOW_PRICE" != "1" ]]; then
-    errorLog "invalid STOCK_TICKER_SHOW_PRICE configuration"
+    errorLog "invalid AWTRIX_STOCK_TICKER_SHOW_PRICE configuration"
     return 1
   fi
 
   # Loop over configurations
-  for i in "${!CFG_STOCK_TICKER_CONFIG[@]}"; do
-    read -r symbol name <<< "${CFG_STOCK_TICKER_CONFIG[i]}"
+  for i in "${!CFG_AWTRIX_STOCK_TICKER_CONFIG[@]}"; do
+    read -r symbol name <<< "${CFG_AWTRIX_STOCK_TICKER_CONFIG[i]}"
 
     if [[ -z "$symbol" ]]; then
       errorLog "invalid configuration at index $i"

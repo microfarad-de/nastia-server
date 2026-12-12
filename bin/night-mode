@@ -8,7 +8,7 @@
 #
 # Usage: night-mode [on|off|auto]
 #   (no argument)  apply the mode for the current hour, as configured by
-#                  AWTRIX_NIGHT_START and AWTRIX_NIGHT_END (run by cron)
+#                  AWTRIX_NIGHT_MODE_START_HOUR and AWTRIX_NIGHT_MODE_END_HOUR (run by cron)
 #   on             force night mode until the next scheduled change
 #   off            force day mode until the next scheduled change
 #   auto           cancel a manual override and follow the schedule
@@ -50,10 +50,10 @@ source "$DIR/common.sh"
 
 
 # Night mode configuration parameters
-ENABLED="$CFG_AWTRIX_NIGHT_ENABLED"
-START="$CFG_AWTRIX_NIGHT_START"
-END="$CFG_AWTRIX_NIGHT_END"
-TIME_COLOR="$CFG_AWTRIX_NIGHT_TIME_COLOR"
+ENABLED="$CFG_AWTRIX_NIGHT_MODE_ENABLED"
+START="$CFG_AWTRIX_NIGHT_MODE_START_HOUR"
+END="$CFG_AWTRIX_NIGHT_MODE_END_HOUR"
+TIME_COLOR="$CFG_AWTRIX_NIGHT_MODE_TIME_COLOR"
 
 # Common configuration parameters:
 LOG="$CFG_LOG_DIR/night-mode.log"       # Main log file
@@ -135,12 +135,12 @@ function main {
 
   # Validate configuration parameters
   if ! isHour "$START" || ! isHour "$END"; then
-    errorLog "invalid AWTRIX_NIGHT_START or AWTRIX_NIGHT_END configuration"
+    errorLog "invalid AWTRIX_NIGHT_MODE_START_HOUR or AWTRIX_NIGHT_MODE_END_HOUR configuration"
     return 1
   fi
 
   if [[ ! "$TIME_COLOR" =~ ^[0-9A-Fa-f]{6}$ ]]; then
-    errorLog "invalid AWTRIX_NIGHT_TIME_COLOR configuration"
+    errorLog "invalid AWTRIX_NIGHT_MODE_TIME_COLOR configuration"
     return 1
   fi
 
