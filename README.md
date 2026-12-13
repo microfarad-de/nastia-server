@@ -22,7 +22,7 @@ Unless individual source headers specify otherwise, the package is distributed u
 * Serial communication over Bluetooth [`bt-daemon`](sbin/bt-daemon): Exchanges text commands over Bluetooth (`service bt-daemon start`).
 * Serial console [`serial-cli.py`](lib/serial-cli.py): Configurable serial console with optional timestamps, based on pyserial.
 * Ulanzi / [AWTRIX NG](https://blueforcer.github.io/awtrix-ng/):
-  * [`stock-ticker`](bin/stock-ticker): Displays stock, ETF, index and cryptocurrency prices from Yahoo Finance in a single scrolling app with color-coded percentage changes and optional absolute prices.
+  * [`stock-ticker`](bin/stock-ticker): Displays stock, ETF, index and cryptocurrency prices from Yahoo Finance in a single scrolling app with color-coded percentage changes and optional absolute prices; optionally switched off while the prices don't change (market closed).
   * [`night-mode`](bin/night-mode): Switches the clock to a still red clock without app rotation during the configured night hours.
   * [`fun-facts`](bin/fun-facts): Asks Claude (Claude Code CLI) for a random fun fact on a configurable topic, in a configurable language, and displays it as a scrolling app with a light bulb icon ([`share/awtrix/icons`](share/awtrix/icons)).
   * [`awtrix.sh`](lib/awtrix.sh): Common library providing AWTRIX NG HTTP API functions.

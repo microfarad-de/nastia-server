@@ -66,6 +66,16 @@ function awtrixListApps {
 }
 
 
+# Switch an app on or off (true|false); a switched-off app is listed in the
+# web UI under "Switched off" and keeps its data
+function awtrixSetAppEnabled {
+  local name="$1"
+  local enabled="$2"
+
+  _awtrixRequest PUT "apps/$name/enabled" --data-raw "$enabled"
+}
+
+
 # Switch to the next app
 function awtrixNextApp {
   _awtrixRequest POST "apps/next"

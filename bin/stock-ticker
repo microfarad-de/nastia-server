@@ -35,6 +35,7 @@ source "$DIR/common.sh"
 # Stock ticker configuration parameters
 ENABLED="$CFG_AWTRIX_STOCK_TICKER_ENABLED"
 SHOW_PRICE="$CFG_AWTRIX_STOCK_TICKER_SHOW_PRICE"
+HIDE_UNCHANGED="$CFG_AWTRIX_STOCK_TICKER_HIDE_UNCHANGED"
 REPEAT="$CFG_AWTRIX_STOCK_TICKER_REPEAT"
 LIFETIME="$CFG_AWTRIX_STOCK_TICKER_LIFETIME"
 COLOR_UP="$CFG_AWTRIX_STOCK_TICKER_COLOR_UP"
@@ -45,11 +46,13 @@ FONT="$CFG_AWTRIX_STOCK_TICKER_FONT"
 # Common configuration parameters:
 LOG="$CFG_LOG_DIR/stock-ticker.log"       # Main log file
 LOCK="$CFG_TMPFS_DIR/stock-ticker.lock"     # Semaphore lock
+STATE="$CFG_TMPFS_DIR/stock-ticker.state"   # Last change of the ticker text (HIDE_UNCHANGED)
 
 
 # Global variables
 EXIT_CODE=0         # Script exit code
 APP="stock-ticker"  # AWTRUX app name
+HIDE_AFTER=3600     # HIDE_UNCHANGED: seconds without a price change until the app is switched off
 
 
 
@@ -76,6 +79,69 @@ function errorLog {
 }
 
 
+# Track changes of the ticker text and switch the app off once it has not
+# changed for HIDE_AFTER seconds; the next change switches it on again.
+# The app is switched off, not removed, so it can be switched on by hand in the
+# web UI (Apps, "Switched off"); it then stays on until the prices change.
+# State file: "<epoch of last change> <checksum of the text> <mode>", where mode
+# is 0 (normal), 1 (switched off by this script) or 2 (switched on by hand).
+function hideUnchanged {
+  local text="$1"
+  local now
+  local sum
+  local changed=0
+  local lastsum=""
+  local mode=0
+  local apps
+  local enabled
+  local result
+
+  now=$(date +%s)
+  sum=$(md5sum <<< "$text" | cut -d ' ' -f 1)
+
+  if [[ -f "$STATE" ]]; then
+    read -r changed lastsum mode < "$STATE"
+    [[ "$changed" =~ ^[0-9]+$ ]] || changed=0
+    [[ "$mode" =~ ^[012]$ ]] || mode=0
+  fi
+
+  # Whether the app is switched on now ("null" if the clock does not know it yet)
+  if ! apps=$(awtrixListApps 2>&1); then
+    warningLog "failed to list AWTRIX apps: $apps"
+    return 1
+  fi
+
+  enabled=$(jq -r --arg name "$APP" \
+    '[(.apps? // .)[] | select(.name == $name) | .enabled][0]' <<< "$apps" 2>> "$LOG")
+
+  if [[ "$sum" != "$lastsum" ]]; then
+    # Prices changed (or first run): switch the app on if this script switched it off
+    if [[ "$mode" == "1" && "$enabled" == "false" ]]; then
+      if ! result=$(awtrixSetAppEnabled "$APP" true 2>&1); then
+        warningLog "failed to switch on AWTRIX app: $result"
+        return 1
+      fi
+      infoLog "prices changed, switched on app: $APP"
+    fi
+    changed="$now"
+    mode=0
+  elif [[ "$mode" == "1" && "$enabled" == "true" ]]; then
+    infoLog "app switched on by hand, keeping it on until the prices change"
+    mode=2
+  elif [[ "$mode" == "0" && "$enabled" == "true" ]] && (( now - changed >= HIDE_AFTER )); then
+    if ! result=$(awtrixSetAppEnabled "$APP" false 2>&1); then
+      warningLog "failed to switch off AWTRIX app: $result"
+      return 1
+    fi
+    infoLog "prices unchanged for $(( HIDE_AFTER / 60 )) minutes, switched off app: $APP"
+    mode=1
+  fi
+
+  echo "$changed $sum $mode" > "$STATE"
+  return 0
+}
+
+
 # Main routine
 function main {
   local symbol
@@ -89,6 +155,11 @@ function main {
   # Validate configuration parameters
   if [[ "$SHOW_PRICE" != "0" && "$SHOW_PRICE" != "1" ]]; then
     errorLog "invalid AWTRIX_STOCK_TICKER_SHOW_PRICE configuration"
+    return 1
+  fi
+
+  if [[ "$HIDE_UNCHANGED" != "0" && "$HIDE_UNCHANGED" != "1" ]]; then
+    errorLog "invalid AWTRIX_STOCK_TICKER_HIDE_UNCHANGED configuration"
     return 1
   fi
 
@@ -151,6 +222,12 @@ function main {
   if [[ "$text" == "[]" ]]; then
     warningLog "no stock data available"
     return 1
+  fi
+
+  # Switch the app off while the prices don't change (market closed, weekend,
+  # holiday). The data is still pushed, so it is current when switched on again.
+  if [[ "$HIDE_UNCHANGED" == "1" ]]; then
+    hideUnchanged "$text"
   fi
 
   # Generate AWTRIX app payload
