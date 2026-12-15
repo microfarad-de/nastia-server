@@ -157,6 +157,14 @@ function awtrixGetSystem {
 }
 
 
+# Update system settings (only the given fields change)
+function awtrixSetSystem {
+  local payload="$1"
+
+  _awtrixRequest PUT "system" --data-raw "$payload"
+}
+
+
 # Retrieve display settings
 function awtrixGetDisplay {
   _awtrixRequest GET "display"

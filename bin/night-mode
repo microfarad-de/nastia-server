@@ -16,6 +16,11 @@
 # A manual override ends when the scheduled mode changes (at START or END),
 # after OVERRIDE_MAX_AGE seconds, or when the server reboots.
 #
+# Night mode also lowers the clock's minimum brightness (auto-brightness in a
+# dark room) to AWTRIX_NIGHT_MODE_MIN_BRIGHTNESS. The value it had before is
+# saved in BRIGHTNESS_SAVE (survives a reboot) and put back in day mode, unless
+# it was changed on the clock in the meantime.
+#
 # The hours are evaluated in the clock's own time zone. Settings are only
 # sent to the clock when they differ from the wanted mode.
 #
@@ -58,12 +63,14 @@ ENABLED="$CFG_AWTRIX_NIGHT_MODE_ENABLED"
 START="$CFG_AWTRIX_NIGHT_MODE_START_HOUR"
 END="$CFG_AWTRIX_NIGHT_MODE_END_HOUR"
 TIME_COLOR="$CFG_AWTRIX_NIGHT_MODE_TIME_COLOR"
+MIN_BRIGHTNESS="$CFG_AWTRIX_NIGHT_MODE_MIN_BRIGHTNESS"
 
 # Common configuration parameters:
 LOG="$CFG_LOG_DIR/night-mode.log"       # Main log file
 LOCK="$CFG_TMPFS_DIR/night-mode.lock"   # Semaphore lock
 OVERRIDE="$CFG_TMPFS_DIR/night-mode.override"  # Manual override state
 STATE="$CFG_TMPFS_DIR/night-mode.state"        # Current mode, read by other scripts
+BRIGHTNESS_SAVE="$CFG_TMP_DIR/night-mode.min-brightness"  # Day minimum brightness
 
 
 # Global variables
@@ -125,6 +132,55 @@ function nightState {
 }
 
 
+# Set the night minimum brightness in night mode, put the saved one back in day mode
+function updateMinBrightness {
+  local mode="$1"
+  local system="$2"
+  local current
+  local saved
+  local result
+
+  current=$(jq -r '.minBrightness // empty' <<< "$system" 2>> "$LOG")
+
+  if [[ ! "$current" =~ ^[0-9]+$ ]]; then
+    warningLog "no minimum brightness in AWTRIX system settings"
+    return 1
+  fi
+
+  if [[ "$mode" == "on" ]]; then
+    (( current == 10#$MIN_BRIGHTNESS )) && return 0
+
+    # Keep the value from before the night (an earlier run may have saved it)
+    [[ -f "$BRIGHTNESS_SAVE" ]] || echo "$current" > "$BRIGHTNESS_SAVE"
+
+    if ! result=$(awtrixSetSystem "{\"minBrightness\": $(( 10#$MIN_BRIGHTNESS ))}" 2>&1); then
+      warningLog "failed to set AWTRIX minimum brightness: $result"
+      return 1
+    fi
+
+    infoLog "minimum brightness $current -> $(( 10#$MIN_BRIGHTNESS ))"
+  else
+    [[ -f "$BRIGHTNESS_SAVE" ]] || return 0
+
+    read -r saved < "$BRIGHTNESS_SAVE"
+
+    # Put it back only if still at the night value: a change made on the clock wins
+    if [[ "$saved" =~ ^[0-9]+$ ]] && (( current == 10#$MIN_BRIGHTNESS && saved != current )); then
+      if ! result=$(awtrixSetSystem "{\"minBrightness\": $saved}" 2>&1); then
+        warningLog "failed to restore AWTRIX minimum brightness: $result"
+        return 1
+      fi
+
+      infoLog "minimum brightness $current -> $saved"
+    fi
+
+    rm -f "$BRIGHTNESS_SAVE"
+  fi
+
+  return 0
+}
+
+
 # Main routine
 function main {
   local command="$1"
@@ -149,6 +205,12 @@ function main {
 
   if [[ ! "$TIME_COLOR" =~ ^[0-9A-Fa-f]{6}$ ]]; then
     errorLog "invalid AWTRIX_NIGHT_MODE_TIME_COLOR configuration"
+    return 1
+  fi
+
+  if [[ -n "$MIN_BRIGHTNESS" ]] && ! { [[ "$MIN_BRIGHTNESS" =~ ^[0-9]{1,3}$ ]] \
+        && (( 10#$MIN_BRIGHTNESS <= 255 )); }; then
+    errorLog "invalid AWTRIX_NIGHT_MODE_MIN_BRIGHTNESS configuration"
     return 1
   fi
 
@@ -235,6 +297,11 @@ function main {
     fi
 
     infoLog "night mode $mode"
+  fi
+
+  # Lower the minimum brightness at night, restore it by day
+  if [[ -n "$MIN_BRIGHTNESS" ]] && ! updateMinBrightness "$mode" "$system"; then
+    return 1
   fi
 
   # The clock is in the wanted mode now: publish it for other scripts
