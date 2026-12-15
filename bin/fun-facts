@@ -60,6 +60,7 @@ APP="fun-facts"     # AWTRIX app name
 ICON="fun-facts"    # Icon name on the clock (/ICONS/fun-facts.gif): a light bulb
 ICON_MODE="push"    # The scrolling text pushes the icon out and uses the full width
 HOLD_MS=2000        # Pause in ms before the text starts scrolling, so the icon is seen
+LIFETIME_MS=3600000 # The clock removes the app if no new fact arrives for this long (1 h)
 ATTEMPTS=3          # Claude requests per run until a fact fits MAX_LENGTH
 CLAUDE_TIMEOUT=120  # Seconds per Claude request
 HISTORY_SIZE=60     # Recent facts sent to Claude to avoid repetitions
@@ -193,6 +194,19 @@ function main {
     return 0
   fi
 
+  # Skip while the app is switched off (e.g. by hand in the web UI): a push would
+  # not switch it on, so the Claude call would be wasted. Not logged, like night
+  # mode. An app the clock does not know yet (first run, clock restart) is pushed.
+  if ! result=$(awtrixListApps 2>&1); then
+    warningLog "failed to list AWTRIX apps: $result"
+    return 1
+  fi
+
+  if [[ "$(jq -r --arg name "$APP" \
+      '[(.apps? // .)[] | select(.name == $name) | .enabled][0]' <<< "$result" 2>> "$LOG")" == "false" ]]; then
+    return 0
+  fi
+
   # Find the Claude Code CLI (cron's PATH does not include ~/.local/bin)
   if [[ -z "$CLAUDE" ]]; then
     CLAUDE=$(command -v claude || echo "$HOME/.local/bin/claude")
@@ -276,12 +290,15 @@ ${fact}"
     --arg icon "$ICON" \
     --arg iconMode "$ICON_MODE" \
     --argjson repeat "$REPEAT" \
-    --argjson holdMs "$HOLD_MS" '
+    --argjson holdMs "$HOLD_MS" \
+    --argjson lifetime "$LIFETIME_MS" '
     {
       text: [{text: $text, color: $color}],
       font: $font,
       repeat: $repeat,
       scroll: {holdMs: $holdMs},
+      lifetimeMs: $lifetime,
+      lifetimeExpiry: "remove",
       icon: $icon,
       iconMode: $iconMode
     }
