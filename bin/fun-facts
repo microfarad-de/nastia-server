@@ -177,8 +177,10 @@ function main {
   fi
 
   # Pause during night mode: the app rotation is off, nobody would see the fact.
-  # Without a state file (night mode disabled or not run yet) there is no pause.
-  # Not logged: it is expected every night (night-mode.log has the switch times).
+  # Two night modes can be active: bin/night-mode on the Pi (checked here, through
+  # its state file; no file means it is disabled or has not run yet) and the
+  # NightMode script on the clock (checked below, once the clock is known to be
+  # online). Not logged: it is expected every night.
   if [[ -f "$NIGHT_STATE" && "$(< "$NIGHT_STATE")" == "on" ]]; then
     return 0
   fi
@@ -191,6 +193,18 @@ function main {
 
   if [[ "$(jq -r '.power' <<< "$result" 2>> "$LOG")" != "true" ]]; then
     infoLog "display off, skipped"
+    return 0
+  fi
+
+  # Night mode on the clock (NightMode script): it switches the app rotation off.
+  # Checked through the rotation itself, so the pause also applies when the
+  # rotation was switched off some other way. Not logged, like the Pi's night mode.
+  if ! result=$(awtrixGetSettings 2>&1); then
+    warningLog "failed to read AWTRIX settings: $result"
+    return 1
+  fi
+
+  if [[ "$(jq -r '.autoTransition' <<< "$result" 2>> "$LOG")" == "false" ]]; then
     return 0
   fi
 
