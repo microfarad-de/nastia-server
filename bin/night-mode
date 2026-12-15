@@ -3,8 +3,8 @@
 # Switch AWTRIX NG between day mode and night mode
 #
 # Night mode shows a still clock: no app rotation, no transitions, a steady
-# colon, no seconds and a configurable clock color. Day mode restores app
-# rotation and the animated clock.
+# colon, no seconds, the big clock style and a configurable clock color. Day
+# mode restores app rotation, the animated clock and the clock style from before.
 #
 # Usage: night-mode [on|off|auto]
 #   (no argument)  apply the mode for the current hour, as configured by
@@ -20,6 +20,10 @@
 # dark room) to AWTRIX_NIGHT_MODE_MIN_BRIGHTNESS. The value it had before is
 # saved in BRIGHTNESS_SAVE (survives a reboot) and put back in day mode, unless
 # it was changed on the clock in the meantime.
+#
+# Night mode also switches the clock style (timeMode) to the big clock (5). The
+# style it had before is saved in TIME_MODE_SAVE (survives a reboot) and put
+# back in day mode, unless it was changed on the clock in the meantime.
 #
 # The hours are evaluated in the clock's own time zone. Settings are only
 # sent to the clock when they differ from the wanted mode.
@@ -71,11 +75,13 @@ LOCK="$CFG_TMPFS_DIR/night-mode.lock"   # Semaphore lock
 OVERRIDE="$CFG_TMPFS_DIR/night-mode.override"  # Manual override state
 STATE="$CFG_TMPFS_DIR/night-mode.state"        # Current mode, read by other scripts
 BRIGHTNESS_SAVE="$CFG_TMP_DIR/night-mode.min-brightness"  # Day minimum brightness
+TIME_MODE_SAVE="$CFG_TMP_DIR/night-mode.time-mode"        # Day clock style
 
 
 # Global variables
 EXIT_CODE=0       # Script exit code
 CLOCK_APP="Time"  # App shown in night mode
+TIME_MODE=5       # Clock style (timeMode) in night mode: the big clock
 OVERRIDE_MAX_AGE=86400  # Maximum age of a manual override in seconds
 
 # Day mode settings
@@ -196,6 +202,8 @@ function main {
   local device
   local app
   local result
+  local time_mode
+  local saved
 
   # Validate configuration parameters
   if ! isHour "$START" || ! isHour "$END"; then
@@ -281,6 +289,30 @@ function main {
     return 1
   fi
 
+  # Clock style: the big clock at night, the style from before in day mode
+  time_mode=$(jq -r '.timeMode // empty' <<< "$current" 2>> "$LOG")
+
+  if [[ ! "$time_mode" =~ ^[0-9]+$ ]]; then
+    warningLog "no clock style in AWTRIX settings"
+    return 1
+  fi
+
+  if [[ "$mode" == "on" ]]; then
+    # Keep the style from before the night (an earlier run may have saved it)
+    if (( time_mode != TIME_MODE )) && [[ ! -f "$TIME_MODE_SAVE" ]]; then
+      echo "$time_mode" > "$TIME_MODE_SAVE"
+    fi
+
+    target=$(jq -c --argjson m "$TIME_MODE" '. + {timeMode: $m}' <<< "$target")
+  elif [[ -f "$TIME_MODE_SAVE" ]]; then
+    read -r saved < "$TIME_MODE_SAVE"
+
+    # Put it back only if still at the night style: a change made on the clock wins
+    if [[ "$saved" =~ ^[0-9]+$ ]] && (( time_mode == TIME_MODE && saved != time_mode )); then
+      target=$(jq -c --argjson m "$saved" '. + {timeMode: $m}' <<< "$target")
+    fi
+  fi
+
   # Update the settings if any of them differ (colors compared case-insensitively)
   if ! jq -en --argjson c "$current" --argjson t "$target" '
       $t | to_entries | all(
@@ -298,6 +330,9 @@ function main {
 
     infoLog "night mode $mode"
   fi
+
+  # The settings are in place: the saved day clock style is no longer needed
+  [[ "$mode" == "off" ]] && rm -f "$TIME_MODE_SAVE"
 
   # Lower the minimum brightness at night, restore it by day
   if [[ -n "$MIN_BRIGHTNESS" ]] && ! updateMinBrightness "$mode" "$system"; then
