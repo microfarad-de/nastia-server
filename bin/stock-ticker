@@ -53,6 +53,7 @@ STATE="$CFG_TMPFS_DIR/stock-ticker.state"   # Last change of the ticker text (HI
 EXIT_CODE=0         # Script exit code
 APP="stock-ticker"  # AWTRUX app name
 HIDE_AFTER=3600     # HIDE_UNCHANGED: seconds without a price change until the app is switched off
+HOLD_MS=2000        # Pause in ms before the text starts scrolling
 
 
 
@@ -235,11 +236,13 @@ function main {
     --argjson text "$text" \
     --arg font "$FONT" \
     --argjson repeat "$REPEAT" \
+    --argjson holdMs "$HOLD_MS" \
     --argjson lifetime "$LIFETIME" '
     {
       text: $text,
       font: $font,
       repeat: $repeat,
+      scroll: {holdMs: $holdMs},
       lifetimeMs: $lifetime,
       lifetimeExpiry: "mark"
     }
