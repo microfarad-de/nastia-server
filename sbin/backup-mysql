@@ -1,0 +1,184 @@
+#!/bin/bash
+#
+# Back up MariaDB / MySQL databases as consistent SQL dumps
+# and optionally import them into a mirror server via SSH
+#
+# This source file is part of the follwoing repository:
+# http://www.github.com/microfarad-de/nastia-server
+#
+# Please visit:
+#   http://www.microfarad.de
+#   http://www.github.com/microfarad-de
+#
+# Copyright (C) 2026 Karim Hraibi (khraibi@gmail.com)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+# Current directory where this script is located
+DIR=$(dirname $(readlink -f "$BASH_SOURCE"))
+
+# Include common configuration file
+source "$DIR/common.sh"
+
+
+# MySQL backup configuration parameters
+DATABASES=("${CFG_BACKUP_MYSQL_DATABASE[@]}")
+DESTINATION="$CFG_BACKUP_MYSQL_DESTINATION"
+RETENTION="$CFG_BACKUP_MYSQL_RETENTION"
+MIRROR="$CFG_BACKUP_MYSQL_MIRROR"
+
+# Common configuration parameters:
+LOG="$CFG_LOG_DIR/backup-mysql.log"     # Main log file
+LOCK="$CFG_TMPFS_DIR/backup-mysql.lock" # Semaphore lock
+
+
+# Global variables
+EXIT_CODE=0                             # Script exit code
+DATE=$(date "+%Y-%m-%d-%H%M")           # Time stamp of the dump file
+DUMP_OPTIONS="--single-transaction --quick --routines --triggers --events --add-drop-database"
+SSH_OPTIONS="-o BatchMode=yes -o ConnectTimeout=30"
+
+
+
+# Print info message to log file
+# Sent to the common log, 'cron-check' in monitor relies on it
+function infoLog {
+  _infoLog "$1" "backup-mysql" "$LOG" "ecd"
+}
+
+
+# Print warning message to log file
+function warningLog {
+  _warningLog "$1" "backup-mysql" "$LOG" "ecd"
+  EXIT_CODE=1
+}
+
+
+# Print error message to log file
+function errorLog {
+  _errorLog "$1" "backup-mysql" "$LOG" "ecd"
+  EXIT_CODE=1
+}
+
+
+# Dump the databases into a compressed file
+# The file only gets its final name once the dump is complete
+function dump {
+  local file="$1"
+  local part="$file.part"
+  local rv
+
+  # The dump contains password hashes: readable by root only
+  ( umask 077; touch "$part" )
+
+  mariadb-dump $DUMP_OPTIONS --databases "${DATABASES[@]}" 2>> "$LOG" | gzip > "$part"
+  rv=("${PIPESTATUS[@]}")
+
+  if [[ ${rv[0]} -ne 0 || ${rv[1]} -ne 0 ]]; then
+    rm -f "$part"
+    errorLog "dump failed (mariadb-dump ${rv[0]}, gzip ${rv[1]})"
+    return 1
+  fi
+
+  # A complete dump ends with a "Dump completed" comment
+  if ! zcat "$part" 2>> "$LOG" | tail -n 1 | grep -q "Dump completed"; then
+    rm -f "$part"
+    errorLog "incomplete dump: $file"
+    return 1
+  fi
+
+  mv "$part" "$file"
+  infoLog "dump successful: $file ($(du -h "$file" | cut -f 1))"
+  return 0
+}
+
+
+# Import the dump into the mirror server
+# Replaces the dumped databases on the mirror, user accounts are not touched
+function mirror {
+  local file="$1"
+
+  if ! ssh $SSH_OPTIONS "$MIRROR" "gunzip | mariadb" < "$file" >> "$LOG" 2>&1; then
+    errorLog "failed to import the dump into $MIRROR"
+    return 1
+  fi
+
+  infoLog "mirror updated: $MIRROR"
+  return 0
+}
+
+
+# Main routine
+function main {
+  local file="$DESTINATION/mysql-$DATE.sql.gz"
+
+  # Validate configuration parameters
+  if [[ ${#DATABASES[@]} -eq 0 ]]; then
+    errorLog "invalid BACKUP_MYSQL_DATABASE configuration"
+    return 1
+  fi
+
+  if [[ -z "$DESTINATION" || "$DESTINATION" == "/" ]]; then
+    errorLog "invalid BACKUP_MYSQL_DESTINATION configuration"
+    return 1
+  fi
+
+  if [[ ! "$RETENTION" =~ ^[0-9]+$ ]]; then
+    errorLog "invalid BACKUP_MYSQL_RETENTION configuration"
+    return 1
+  fi
+
+  if ! mkdir -p "$DESTINATION"; then
+    errorLog "failed to create $DESTINATION"
+    return 1
+  fi
+  chmod 700 "$DESTINATION"
+
+  # Back up the databases
+  dump "$file" || return 1
+
+  # Update the mirror server
+  if [[ -n "$MIRROR" ]]; then
+    mirror "$file"
+  fi
+
+  # Delete old dumps
+  find "$DESTINATION" -maxdepth 1 -name "mysql-*.sql.gz" -mtime +"$RETENTION" -delete
+
+  return 0
+}
+
+
+
+
+
+#################
+####  START  ####
+#################
+
+# Lock the semaphore
+if ! semaphoreLock "$LOCK"; then
+  warningLog "an instance of the current script is already running (please remove $LOCK)"
+  exit $EXIT_CODE
+fi
+
+# Release the semaphore on exit
+trap 'semaphoreRelease "$LOCK"' EXIT
+trap 'exit 1' INT TERM
+
+# Back up the databases
+main
+
+exit $EXIT_CODE

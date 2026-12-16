@@ -3,33 +3,21 @@
 #
 
 
-/var/log/nastia-server/fan.log 
+# Files with their own rule come first: 'ignoreduplicates' keeps the wildcard
+# block below from matching them a second time
+/var/log/nastia-server/fan.log
 /var/log/nastia-server/ups-meas.log
 {
   su pi adm
   rotate 1
-  size 1000k 
+  size 1000k
+  missingok
+  ignoreduplicates
 }
 
-
-/var/log/nastia-server/backup-hdd.log
-/var/log/nastia-server/dropbox-photos.log
-/var/log/nastia-server/photostream.log
-/var/log/nastia-server/backup-sd.log
-/var/log/nastia-server/backup-config.log 
-/var/log/nastia-server/backup-files.log 
-/var/log/nastia-server/check-images.log
-/var/log/nastia-server/dyndns.log
-/var/log/nastia-server/monitor.log
-/var/log/nastia-server/init.log
-/var/log/nastia-server/permissions.log
-/var/log/nastia-server/ups.log
-/var/log/nastia-server/bt-daemon*.log
+/var/log/nastia-server/*.log
 {
   su pi adm
   rotate 99
-  size 1000k 
+  size 1000k
 }
-
-
-
