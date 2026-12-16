@@ -44,6 +44,12 @@ Inline `#` comments and surrounding quotes are stripped. Lists are indexed keys
 `read -r a b <<< "${CFG_X[i]}"`. Prefix new settings by feature (all AWTRIX settings start
 with `AWTRIX_`) and add them, documented, to `nastia-server.conf`.
 
+To change a setting's value for this installation (a topic list, a model, colours, hours, ...),
+edit `nastia-server.local`, never the committed defaults in `nastia-server.conf`. A key in
+`.local` replaces the whole `.conf` value, so for a list (e.g. `AWTRIX_FUN_FACTS_TOPICS`) copy
+the full list into `.local` and change it there. Edit `.conf` only for new settings or new
+defaults that belong in the repo.
+
 ### Logging (`lib/log.sh`)
 
 `_printLog text prefix logfile mode`, where `mode` combines letters: `e` echo to stdout,
