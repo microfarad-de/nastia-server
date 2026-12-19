@@ -103,7 +103,10 @@ function main {
     rsync -aAXv --delete --itemize-changes --delete-excluded $options $dir/$file $DESTINATION/$dir
   fi
   local rv=$?
-  if [[ $rv -ne 0 ]]; then
+  if [[ $rv -eq 24 ]]; then
+    # Source files vanished during the transfer (e.g. logs, caches): not a failure
+    infoLog "$source (partial transfer due to vanished source files $rv)"
+  elif [[ $rv -ne 0 ]]; then
     errorLog "failed to copy $source (exit code $rv)"
   fi
 
