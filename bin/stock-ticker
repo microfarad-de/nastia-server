@@ -231,7 +231,9 @@ function main {
     hideUnchanged "$text"
   fi
 
-  # Generate AWTRIX app payload
+  # Generate AWTRIX app payload. If no valid data arrives for LIFETIME ms, the clock
+  # removes the app ("remove") instead of framing stale prices in red ("mark").
+  # The next successful run creates it again.
   if ! payload=$(jq -cn \
     --argjson text "$text" \
     --arg font "$FONT" \
@@ -244,7 +246,7 @@ function main {
       repeat: $repeat,
       scroll: {holdMs: $holdMs},
       lifetimeMs: $lifetime,
-      lifetimeExpiry: "mark"
+      lifetimeExpiry: "remove"
     }
   ' 2>> "$LOG"); then
     errorLog "failed to generate AWTRIX app payload"
