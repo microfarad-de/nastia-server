@@ -36,6 +36,8 @@ Below is a list of the provided scripts:
 
 * **Serial command sender:** [`serial-command`](https://github.com/microfarad-de/nastia-server/blob/master/bin/serial-command) – Sends commands over a serial port using PySerial and prints the response.
 
+* **Fridge duty cycle:** [`duty`](https://github.com/microfarad-de/nastia-server/blob/venus-os/bin/duty) – Calculates the average compressor duty cycle from the trace output of the [fridge controller](https://github.com/microfarad-de/fridge-controller).
+
 * **Centralized configuration file:** [`nastia-server.conf`](https://github.com/microfarad-de/nastia-server/blob/master/etc/nastia-server.conf) – Stores configuration parameters for all scripts.
 
 * **Cron job configuration:** [`/etc/cron.d/nastia-server`](https://github.com/microfarad-de/nastia-server/blob/master/etc/cron.d/nastia-server) – Configures the cron jobs periodically executing some of the above scripts.
