@@ -30,7 +30,7 @@ Below is a list of the provided scripts:
 
 * **Bluetooth adapter recovery:** [`bt-attach`](https://github.com/microfarad-de/nastia-server/blob/venus-os/sbin/bt-attach) – Called by `bt-daemon`, attaches the onboard Bluetooth chip again if Venus OS failed to do so upon boot.
 
-* **Tuya sensors:** [`tuya-daemon`](https://github.com/microfarad-de/nastia-server/blob/venus-os/sbin/tuya-daemon) – Reads Tuya temperature/humidity sensors via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya) and publishes them as Victron temperature sensors. Requires the file `etc/tuya-daemon.local` (`chmod 600`), containing one line per device: `<name> <device id> <local key>`.
+* **Temperature sensors:** [`sensor-daemon`](https://github.com/microfarad-de/nastia-server/blob/venus-os/sbin/sensor-daemon) – Publishes temperature/humidity sensors as Victron temperature sensors. Supports reading from files (CPU, Truma heater) and Tuya devices, which are read via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Tuya devices require the file `etc/sensor-daemon.local` (`chmod 600`), containing one line per device: `<name> <device id> <local key>`.
 
 * **GPIO control for non-root users:** [`gpio-daemon`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/gpio-daemon) – Reads GPIO states from temporary files and applies them, while writing selected GPIO states to files.
 
