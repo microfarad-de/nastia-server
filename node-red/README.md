@@ -36,7 +36,10 @@ To set up the dashboard after Node-RED is running, follow these steps:
 ## Truma Combi Control
 
 The **Truma Combi** dashboard is available under the **Heating** tab.
-It resembles the original Truma iNet System app, as shown below:
+It communicates with the heater via the **inetbox2mqtt** service described here:
+[https://github.com/microfarad-de/inetbox2mqtt](https://github.com/microfarad-de/inetbox2mqtt)
+
+The dashboard resembles the original Truma iNet System app, as shown below:
 
 ![Truma Combi Dashboard](../doc/dashboard-1.png)
 
