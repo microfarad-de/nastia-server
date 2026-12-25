@@ -1,0 +1,3 @@
+[submodule "opt/tinytuya"]
+	path = opt/tinytuya
+	url = https://github.com/microfarad-de/tinytuya.git

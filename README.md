@@ -30,6 +30,8 @@ Below is a list of the provided scripts:
 
 * **Bluetooth adapter recovery:** [`bt-attach`](https://github.com/microfarad-de/nastia-server/blob/venus-os/sbin/bt-attach) – Called by `bt-daemon`, attaches the onboard Bluetooth chip again if Venus OS failed to do so upon boot.
 
+* **Tuya sensors:** [`tuya-daemon`](https://github.com/microfarad-de/nastia-server/blob/venus-os/sbin/tuya-daemon) – Reads Tuya temperature/humidity sensors via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya) and publishes them as Victron temperature sensors. Requires the file `etc/tuya-daemon.local` (`chmod 600`), containing one line per device: `<name> <device id> <local key>`.
+
 * **GPIO control for non-root users:** [`gpio-daemon`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/gpio-daemon) – Reads GPIO states from temporary files and applies them, while writing selected GPIO states to files.
 
 * **Serial console:** [`serial-cli.py`](https://github.com/microfarad-de/nastia-server/blob/master/lib/serial-cli.py) – A Python-based serial console using PySerial. Connects to a serial device with configurable baud rate and optional timestamps.
@@ -74,6 +76,12 @@ The following Python modules must be installed manually with `pip3 install <modu
 ## Installation
 
 1. Clone this repository into `/data/nastia-server` on your Victron Venus OS system.
+
+   ```bash
+   git clone --recurse-submodules -b venus-os https://github.com/microfarad-de/nastia-server.git /data/nastia-server
+   ```
+
+   For an existing clone, use `git submodule update --init` to download the submodules.
 
 2. Create the following symbolic links:
 
