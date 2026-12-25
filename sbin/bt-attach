@@ -1,0 +1,147 @@
+#!/bin/bash
+#
+# Check the onboard Bluetooth adapter and attach it again if it is missing
+#
+# This source file is part of the follwoing repository:
+# http://www.github.com/microfarad-de/nastia-server
+#
+# Please visit:
+#   http://www.microfarad.de
+#   http://www.github.com/microfarad-de
+#
+# Copyright (C) 2026 Karim Hraibi (khraibi@gmail.com)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+# Note:
+# - Venus OS attaches the onboard Bluetooth chip via a udev rule which calls hciattach
+#   once upon boot. This fails sporadically, leaving the system without Bluetooth.
+# - This script does nothing if the adapter is working.
+# - Exit code: 0: adapter is working, 1: adapter is not working
+
+# Path to the current directory where this script is located
+DIR=$(dirname "$(readlink -f "$BASH_SOURCE")")
+
+# Include common configuration file
+source "$DIR/common.sh"
+
+# Configuration parameters
+PREFIX="bt-attach"                        # Log prefix
+LOG="$CFG_LOG_DIR/bt-daemon.log"          # Log file, shared with bt-daemon
+UART="$CFG_BLUETOOTH_UART"                # Serial port of the Bluetooth chip, leave empty to disable
+SPEED="${CFG_BLUETOOTH_UART_SPEED:-460800}"  # Baud rate
+RETRY_COUNT=3                             # Number of attach attempts
+BLE_CONF="/etc/bluetooth/ble.conf"        # Bluetooth service configuration
+VESMART="/service/vesmart-server"         # Service that interferes with RFCOMM
+
+# Print info message to log file
+function infoLog { _infoLog "$1" "$PREFIX" "$LOG" "ecd"; }
+function warningLog { _warningLog "$1" "$PREFIX" "$LOG" "ecd"; }
+function errorLog { _errorLog "$1" "$PREFIX" "$LOG" "ecd"; }
+
+
+# Check if the Bluetooth service has a working adapter, wait for it if necessary
+# An adapter that failed to initialize may exist as hci0, but is not known to the service
+# $1: timeout in seconds
+function adapterReady {
+  local i
+  for (( i = 0; i <= $1; i++ )); do
+    [[ "$i" -gt 0 ]] && sleep 1
+    dbus-send --system --print-reply --reply-timeout=3000 --dest=org.bluez /org/bluez/hci0 \
+        org.freedesktop.DBus.Properties.Get string:org.bluez.Adapter1 string:Address > /dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+# Call btmgmt, which requires its standard input to stay open
+function mgmt {
+  sleep 2 | btmgmt --index 0 "$@" 2>/dev/null
+}
+
+# Attach the Bluetooth chip
+function attach {
+  local i output rv=1
+
+  # The service must start after the chip has been attached,
+  # otherwise it fails to enable classic Bluetooth
+  /etc/init.d/bluetooth stop > /dev/null 2>&1
+
+  for (( i = 1; i <= RETRY_COUNT; i++ )); do
+    killall hciattach 2>/dev/null
+    sleep 1
+    # hciattach keeps running in the background, thus write to a file rather than to a pipe
+    output=$(mktemp /tmp/bt-attach.XXXXXX)
+    hciattach -t 10 "$UART" bcm43xx "$SPEED" noflow - > "$output" 2>&1 < /dev/null
+    rv=$?
+    [[ "$rv" -ne 0 ]] && infoLog "Attach attempt $i of $RETRY_COUNT failed: $(tail -n 1 "$output")"
+    rm -f "$output"
+    [[ "$rv" -eq 0 ]] && break
+  done
+
+  /etc/init.d/bluetooth start > /dev/null 2>&1
+  return "$rv"
+}
+
+# Enable classic Bluetooth, which is required for RFCOMM
+function enableClassic {
+  local settings
+
+  grep -qE '^[[:space:]]*ControllerMode[[:space:]]*=[[:space:]]*dual' "$BLE_CONF" || return 0
+  settings=$(mgmt info | grep "current settings")
+  # Do nothing if the settings can't be read
+  [[ -z "$settings" || "$settings" == *"br/edr"* ]] && return 0
+
+  infoLog "Enabling classic Bluetooth"
+  mgmt power off > /dev/null
+  mgmt bredr on  > /dev/null
+  mgmt power on  > /dev/null
+  mgmt info | grep "current settings" | grep -q "br/edr"
+}
+
+# Stop vesmart-server if it has been disabled by the user (see install.sh of inetbox2mqtt)
+# Venus OS starts it whenever an adapter is attached, regardless of its "down" file.
+# It interrupts the RFCOMM connections about once per minute.
+function stopVesmart {
+  [[ -e "$VESMART/down" ]] || return 0
+  svstat "$VESMART" | grep -q ": up " || return 0
+  infoLog "Stopping vesmart-server"
+  svc -d "$VESMART"
+}
+
+
+#################
+####  START  ####
+#################
+
+[[ -z "$UART" ]] && exit 0
+
+if ! adapterReady 10; then
+  warningLog "Bluetooth adapter not found, attaching $UART at $SPEED baud"
+  if attach && adapterReady 15; then
+    infoLog "Bluetooth adapter attached successfully"
+  else
+    errorLog "Failed to attach Bluetooth adapter"
+    exit 1
+  fi
+fi
+
+stopVesmart
+
+if ! enableClassic; then
+  errorLog "Failed to enable classic Bluetooth"
+  exit 1
+fi
+
+exit 0

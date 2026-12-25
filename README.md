@@ -28,6 +28,8 @@ Below is a list of the provided scripts:
 
 * **Bluetooth serial communication:** [`bt-daemon`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/bt-daemon) – Sends text commands over Bluetooth, receives responses, and monitors the connection, restarting the Bluetooth service if needed.
 
+* **Bluetooth adapter recovery:** [`bt-attach`](https://github.com/microfarad-de/nastia-server/blob/venus-os/sbin/bt-attach) – Called by `bt-daemon`, attaches the onboard Bluetooth chip again if Venus OS failed to do so upon boot.
+
 * **GPIO control for non-root users:** [`gpio-daemon`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/gpio-daemon) – Reads GPIO states from temporary files and applies them, while writing selected GPIO states to files.
 
 * **Serial console:** [`serial-cli.py`](https://github.com/microfarad-de/nastia-server/blob/master/lib/serial-cli.py) – A Python-based serial console using PySerial. Connects to a serial device with configurable baud rate and optional timestamps.

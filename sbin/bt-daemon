@@ -44,6 +44,7 @@ WATCHDOG="$CFG_BLUETOOTH_WATCHDOG"                # Bluetooth watchdog enable fl
 BIND_ONLY="$CFG_BLUETOOTH_BIND_ONLY"              # 1: just bind and don't spawn any serial daemons
 DAEMON_SCRIPT="$DIR/../lib/serial-daemon.py"      # Script that handles a BT serial port
 SERIAL_COMMAND="$DIR/../bin/serial-command"       # Script that sends/receives commands over serial port
+ATTACH_SCRIPT="$DIR/bt-attach"                    # Script that attaches the onboard Bluetooth adapter if missing
 WATCHDOG_INTERVAL=300                             # Interval between sending consecutive serial watchdog commands (seconds)
 SUPERVISOR_INTERVAL=60                            # Poll interval for daemon supervision (seconds)
 
@@ -243,6 +244,9 @@ if [[ "${#CFG_BLUETOOTH[@]}" -eq 0 ]]; then
   exit 1
 fi
 
+# Venus OS sporadically fails to attach the Bluetooth adapter upon boot
+"$ATTACH_SCRIPT"
+
 # Loop over configurations
 for i in "${!CFG_BLUETOOTH[@]}"; do
   # Each entry CFG_BLUETOOTH[i] is expected to be: "<device> <address> <mode>"
@@ -303,6 +307,9 @@ function watchdog {
 last=0
 while true; do
   now=$(date +%s)
+
+  # --- Ensure that the Bluetooth adapter is present ---
+  "$ATTACH_SCRIPT"
 
   if [[ "$BIND_ONLY" -ne 1 ]]; then
     # --- Supervise daemons ---
