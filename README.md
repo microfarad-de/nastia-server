@@ -15,54 +15,59 @@ Unless otherwise stated in the source file headers, the contents of this package
 Below is a list of the provided scripts:
 
 * **Automated system backups:**
-  * [`backup-hdd`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/backup-hdd) – Performs incremental backups of the storage drive, similar to Apple Time Machine.
-  * [`backup-config`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/backup-config) – Creates a backup of important configuration files.
-  * [`backup-sd`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/backup-sd) – Creates an image backup of the Raspberry Pi’s SD card to an external drive.
-  * [`backup-files`](https://github.com/microfarad-de/nastia-server/blob/master/bin/backup-files) – Copies a directory to a local or remote SSH location using `rsync`.
+  * [`backup-hdd`](sbin/backup-hdd) – Performs incremental backups of the storage drive, similar to Apple Time Machine.
+  * [`backup-config`](sbin/backup-config) – Creates a backup of important configuration files.
+  * [`backup-sd`](sbin/backup-sd) – Creates an image backup of the Raspberry Pi’s SD card to an external drive.
+  * [`backup-files`](bin/backup-files) – Copies a directory to a local or remote SSH location using `rsync`.
 
-* **Dynamic DNS:** [`dyndns`](https://github.com/microfarad-de/nastia-server/blob/master/bin/dyndns) – Updates the server’s public IP address with a Dynamic DNS service.
+* **Dynamic DNS:** [`dyndns`](bin/dyndns) – Updates the server’s public IP address with a Dynamic DNS service.
 
-* **System diagnostics:** [`monitor`](https://github.com/microfarad-de/nastia-server/blob/master/bin/monitor) – Runs nightly diagnostics and emails an automated test report.
+* **System diagnostics:** [`monitor`](bin/monitor) – Runs nightly diagnostics and emails an automated test report.
 
-* **Fan control:** [`fan`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/fan) – Controls the CPU cooling fan using the Raspberry Pi’s GPIO.
+* **Fan control:** [`fan`](sbin/fan) – Controls the CPU cooling fan using the Raspberry Pi’s GPIO.
 
-* **Bluetooth serial communication:** [`bt-daemon`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/bt-daemon) – Sends text commands over Bluetooth, receives responses, and monitors the connection, restarting the Bluetooth service if needed.
+* **Bluetooth serial communication:** [`bt-daemon`](sbin/bt-daemon) – Sends text commands over Bluetooth, receives responses, and monitors the connection, restarting the Bluetooth service if needed.
 
-* **Bluetooth adapter recovery:** [`bt-attach`](https://github.com/microfarad-de/nastia-server/blob/venus-os/sbin/bt-attach) – Called by `bt-daemon`, attaches the onboard Bluetooth chip again if Venus OS failed to do so upon boot.
+* **Bluetooth adapter recovery:** [`bt-attach`](sbin/bt-attach) – Called by `bt-daemon`, attaches the onboard Bluetooth chip again if Venus OS failed to do so upon boot.
 
-* **Temperature sensors:** [`sensor-daemon`](https://github.com/microfarad-de/nastia-server/blob/venus-os/sbin/sensor-daemon) – Publishes temperature/humidity sensors as Victron temperature sensors. Supports reading from files (CPU, Truma heater) and Tuya devices, which are read via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Tuya devices require the file `etc/sensor-daemon.local` (`chmod 600`), containing one line per device: `<name> <device id> <local key>`.
+* **Temperature sensors:** [`sensor-daemon`](sbin/sensor-daemon) – Publishes temperature/humidity sensors as Victron temperature sensors. Supports reading from files (CPU, Truma heater) and Tuya devices, which are read via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Tuya devices require the file `etc/sensor-daemon.local` (`chmod 600`), containing one line per device: `<name> <device id> <local key>`.
 
-* **GPIO control for non-root users:** [`gpio-daemon`](https://github.com/microfarad-de/nastia-server/blob/master/sbin/gpio-daemon) – Reads GPIO states from temporary files and applies them, while writing selected GPIO states to files.
+* **GPIO control for non-root users:** [`gpio-daemon`](sbin/gpio-daemon) – Reads GPIO states from temporary files and applies them, while writing selected GPIO states to files.
 
-* **Serial console:** [`serial-cli.py`](https://github.com/microfarad-de/nastia-server/blob/master/lib/serial-cli.py) – A Python-based serial console using PySerial. Connects to a serial device with configurable baud rate and optional timestamps.
+* **Serial console:** [`serial-console`](bin/serial-console) – A serial console using PySerial. Connects to a serial device with configurable baud rate and optional timestamps.
 
-* **Serial command sender:** [`serial-command`](https://github.com/microfarad-de/nastia-server/blob/master/bin/serial-command) – Sends commands over a serial port using PySerial and prints the response.
+* **Serial command sender:** [`serial-command`](bin/serial-command) – Sends commands over a serial port using PySerial and prints the response.
 
-* **Fridge duty cycle:** [`duty`](https://github.com/microfarad-de/nastia-server/blob/venus-os/bin/duty) – Calculates the average compressor duty cycle from the trace output of the [fridge controller](https://github.com/microfarad-de/fridge-controller).
+* **Serial daemon command sender:** [`serial-daemon-cmd`](bin/serial-daemon-cmd) – Sends commands to a device whose serial port is kept open by `bt-daemon` and prints the response.
 
-* **Centralized configuration file:** [`nastia-server.conf`](https://github.com/microfarad-de/nastia-server/blob/master/etc/nastia-server.conf) – Stores configuration parameters for all scripts.
+* **Node-RED diff:** [`nodered-diff`](bin/nodered-diff) – Converts a Git diff of a Node-RED flow into readable diffs of the function nodes.
 
-* **Cron job configuration:** [`/etc/cron.d/nastia-server`](https://github.com/microfarad-de/nastia-server/blob/master/etc/cron.d/nastia-server) – Configures the cron jobs periodically executing some of the above scripts.
+* **Fridge duty cycle:** [`duty`](bin/duty) – Calculates the average compressor duty cycle from the trace output of the [fridge controller](https://github.com/microfarad-de/fridge-controller).
 
-* **Logrotate configuration:** [`/etc/logrotate.d/nastia-server`](https://github.com/microfarad-de/nastia-server/blob/master/etc/logrotate.d/nastia-server) - Configures the log rotation policy used by `logrotate`.
+* **Centralized configuration file:** [`nastia-server.conf`](etc/nastia-server.conf) – Stores configuration parameters for all scripts.
 
-* **Service configurations:** `/service/<service_name>` - Configuration files for starting some of the above scripts as a service via the **runit** service supervisor. Services controlled started using the following commands:
-   - `svc -u /service/<servoce_name>`: Start a service
-   - `svc -d /service/<servoce_name>`: Stops a service
-   - `svstat /service/<servoce_name>`: Check the service status
+* **Cron job configuration:** [`/etc/cron.d/nastia-server`](etc/cron.d/nastia-server) – Configures the cron jobs periodically executing some of the above scripts.
+
+* **Logrotate configuration:** [`/etc/logrotate.conf`](etc/logrotate.conf) – Configures the log rotation policy used by `logrotate`.
+
+* **Service configurations:** `/service/<service_name>` - Configuration files for starting some of the above scripts as a service via the **daemontools** service supervisor. Services are controlled using the following commands:
+   - `svc -u /service/<service_name>`: Start a service
+   - `svc -d /service/<service_name>`: Stop a service
+   - `svc -t /service/<service_name>`: Restart a service
+   - `svstat /service/<service_name>`: Check the service status
 
 ## Dependencies
 
-The following Linux packages must be installed manually by creating symlinks (see Installation section below):
+The following tools are included in this repository and linked by `install.sh` (see Installation section below):
 
 * `msmtp`
 * `lynx`
 * `logrotate`
 
-The compiled binaries of the above tools is provided under the `opt` subdirectory. These binaries have been compiled on a Raspberry Pi 3 B+
+The compiled binaries of the above tools are provided under the `opt` subdirectory. These binaries have been compiled on a Raspberry Pi 3 B+
 running Venus OS version 3.55 (`5.10.110-rpi-venus-4`).
 
-On Venus OS versions above 3.67: the following Linux packages must be installed with opkg (see Installation section below):
+On Venus OS version 3.67 or later, the following Linux packages must be installed with opkg (see Installation section below):
 
 * `git`
 * `zstd`
@@ -111,7 +116,7 @@ The following Python modules must be installed manually with `pip3 install <modu
 
    > **Note:** Packages installed with `opkg` are not restored and must be installed again manually following a firmware update.
 
-5. On Venus OS versions above 3.67: install required packages:
+5. On Venus OS version 3.67 or later, install the required packages:
 
 * `opkg update`
 * `opkg install git`

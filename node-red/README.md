@@ -17,7 +17,7 @@ To set up the dashboard after Node-RED is running, follow these steps:
     svc -t /service/node-red-venus/
     ```
 
-4. Select **Manage Palette** in te menu, click on **Environment** and ensure that the following environment variables have the correct values (leave default if not sure):
+4. Select **Manage Palette** in the menu, click on **Environment** and ensure that the following environment variables have the correct values (leave default if not sure):
    - `system-settings-file`: Absolute path to the system settings storage file
    - `fridge-gpio-pin`: RPi GPIO pin for controlling the fridge D+ (ignition) signal
    - `fridge-serial-device`: Absolute path of the serial device for sending commands to the fridge
