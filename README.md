@@ -4,7 +4,7 @@ A set of automation scripts designed to run on a Raspberry Pi with Victron Venus
 
 The scripts in this repository provide supporting functionality for RV automation projects detailed in:
 
-- [microfarad-de/inetbox2mqtt](https://github.com/microfarad-de/inetbox2mqtt)
+- [microfarad-de/inetbox2mqtt](https://github.com/microfarad-de/inetbox2mqtt) (included as a submodule)
 - [microfarad-de/fridge-controller](https://github.com/microfarad-de/fridge-controller)
 
 
@@ -83,26 +83,55 @@ The following Python modules must be installed manually with `pip3 install <modu
 
    For an existing clone, use `git submodule update --init` to download the submodules.
 
-2. Create the following symbolic links:
+   > **Note:** If `/data/inetbox2mqtt` already exists as a directory, move it away first. The installation script replaces it with a symbolic link to the submodule.
+
+2. Configure the following in the Venus GUI at `http://<rpi_ip_address>`:
+   - Enable MQTT access under **Settings > Services**
+   - Enable Node-RED under **Settings > Venus OS Large features**
+
+3. Edit the configuration files:
+   - `etc/nastia-server.conf`
+   - `opt/inetbox2mqtt/etc/inetbox2mqtt`, see the [inetbox2mqtt documentation](https://github.com/microfarad-de/inetbox2mqtt)
+   - `etc/sensor-daemon.local` (only required for Tuya devices)
+
+4. Call the installation script:
 
    ```bash
-   ln -s /data/nastia-server/opt/logrotate-3.21.0/logrotate /usr/sbin/
-   ln -s /data/nastia-server/opt/msmtp-1.8.24/src/msmtp /usr/bin/
-   ln -s /data/nastia-server/opt/lynx2.9.0/lynx /usr/bin/
-   ln -s /data/nastia-server/etc/nastia-server.conf /etc/
-   ln -s /data/nastia-server/etc/cron.d/nastia-server /etc/cron.d/
-   ln -s /data/nastia-server/etc/logrotate.conf /etc/
-   ln -s /data/nastia-server/service/* /opt/victronenergy/service/
-   mkdir /usr/local/etc/
-   ln -s /data/nastia-server/opt/lynx2.9.0/lynx.cfg /usr/local/etc/
+   /data/nastia-server/install.sh
    ```
 
-   > **Note:** The system must be rebooted in order for the changes in `/opt/victronenergy/service/` to take effect. Following reboot, the service configurations will appear under the `/service` tmpfs directory.
+   This script will perform the following actions:
+   - Create the symbolic link `/data/inetbox2mqtt`
+   - Create all of the required symbolic links for the services, tools and configuration files
+   - Enable classic Bluetooth, reduce the baud rate of the Bluetooth adapter and disable the `vesmart-server` service, which interferes with RFCOMM communication
+   - Enable Node-RED access via plain HTTP, required for avoiding periodic connectivity loss when running the dashboard as a home screen app
+   - Add a call to itself to `/data/rcS.local`, which Venus OS executes upon every boot
 
-3. On Venus OS versions above 3.67: install required packages:
+   A Venus OS firmware update replaces the root file system and thus removes these changes, while the contents of `/data` are preserved. Calling the script upon every boot restores them automatically. It only changes what is missing, so it is safe to run it repeatedly. The output of the last boot is written to `/data/log/nastia-server/install.log`, which is empty if there was nothing to restore.
+
+   > **Note:** Packages installed with `opkg` are not restored and must be installed again manually following a firmware update.
+
+5. On Venus OS versions above 3.67: install required packages:
 
 * `opkg update`
 * `opkg install git`
 * `opkg install zstd`
 * `opkg install bc`
 
+6. Reboot the system.
+
+## Updating
+
+```bash
+cd /data/nastia-server
+git pull
+git submodule update --init
+./install.sh
+```
+
+Commit changes to a submodule in its own directory first (e.g. `opt/inetbox2mqtt`, on the branch `main`), push them, then commit the new submodule version in this repository.
+
+## Node-RED Dashboard
+
+The Node-RED flow under `node-red` provides a dashboard for controlling the Truma Combi heater and the fridge, and for displaying the energy and environment data.
+See [node-red/README.md](node-red/README.md) for the setup instructions and screenshots.

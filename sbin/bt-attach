@@ -110,7 +110,7 @@ function enableClassic {
   mgmt info | grep "current settings" | grep -q "br/edr"
 }
 
-# Stop vesmart-server if it has been disabled by the user (see install.sh of inetbox2mqtt)
+# Stop vesmart-server if it has been disabled by the user (see install.sh)
 # Venus OS starts it whenever an adapter is attached, regardless of its "down" file.
 # It interrupts the RFCOMM connections about once per minute.
 function stopVesmart {
