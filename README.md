@@ -110,6 +110,7 @@ The following Python modules must be installed manually with `pip3 install <modu
    - Create all of the required symbolic links for the services, tools and configuration files
    - Enable classic Bluetooth, reduce the baud rate of the Bluetooth adapter and disable the `vesmart-server` service, which interferes with RFCOMM communication
    - Enable Node-RED access via plain HTTP, required for avoiding periodic connectivity loss when running the dashboard as a home screen app
+   - Prevent Venus OS from using the LIN bus adapter of inetbox2mqtt and from probing unknown serial devices. As a side effect, Victron RS485 cables and serial GPS receivers are no longer detected
    - Add a call to itself to `/data/rcS.local`, which Venus OS executes upon every boot
 
    A Venus OS firmware update replaces the root file system and thus removes these changes, while the contents of `/data` are preserved. Calling the script upon every boot restores them automatically. It only changes what is missing, so it is safe to run it repeatedly. The output of the last boot is written to `/data/log/nastia-server/install.log`, which is empty if there was nothing to restore.

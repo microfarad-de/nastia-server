@@ -155,6 +155,12 @@ if link /data/inetbox2mqtt/etc/udev/rules.d/zz-serial-starter-override.rules /et
   udevadm settle --timeout=10
 fi
 
+# Prevent Venus OS from probing unknown serial devices, e.g. the LIN bus adapter
+# This link is not removed by a firmware update, thus it protects the LIN bus in case
+# the above udev rule is missing. It takes effect upon the next reboot.
+mkdir -p /data/conf/serial-starter.d
+link /data/inetbox2mqtt/etc/serial-starter.d/ignore-unknown.conf /data/conf/serial-starter.d/ignore-unknown.conf
+
 # Create symbolic links for nastia-server components
 linkServices /data/nastia-server/service
 mkdir -p /usr/local/etc
