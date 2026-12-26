@@ -181,8 +181,8 @@ def parse_sensor(text, interval):
     if source_type not in SOURCES:
         raise ConfigError(f"invalid source type: {source_type} (allowed: {', '.join(SOURCES)})")
 
-    allowed = {'interval': float, **SOURCES[source_type].OPTIONS}
-    options = {'interval': interval}
+    allowed = {'interval': float, 'offset': float, **SOURCES[source_type].OPTIONS}
+    options = {'interval': interval, 'offset': 0.0}
     for field in fields[5:]:
         key, sep, value = field.partition('=')
         if not sep or key not in allowed:
@@ -193,8 +193,9 @@ def parse_sensor(text, interval):
             raise ConfigError(f"invalid option: {field}")
 
     interval = options.pop('interval')
+    offset   = options.pop('offset')
     return dict(name=name, instance=int(instance), type=TEMPERATURE_TYPES[temperature_type], interval=interval,
-                connection=f"{source_type} {source}", source=SOURCES[source_type](name, source, **options))
+                offset=offset, connection=f"{source_type} {source}", source=SOURCES[source_type](name, source, **options))
 
 
 # Return the list of configured sensors, a faulty sensor doesn't affect the others
@@ -220,6 +221,7 @@ class Sensor:
         self.name      = config['name']
         self.source    = config['source']
         self.interval  = config['interval']
+        self.offset    = config['offset']
         self.timeout   = timeout
         self.call_soon = call_soon      # Executes a function in the main thread
         self.last_read = time.monotonic()
@@ -236,7 +238,8 @@ class Sensor:
 
     def poll(self):
         try:
-            values, error = self.source.read(), None
+            temperature, humidity = self.source.read()
+            values, error = (round(temperature + self.offset, 2), humidity), None
         except Exception as e:
             values, error = None, e
         self.call_soon(self.update, values, error)
