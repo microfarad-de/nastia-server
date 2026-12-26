@@ -127,6 +127,18 @@ if grep -q '/dev/ttyS0 bcm43xx 921600 ' "$MACHINE_RULES"; then
   echo "Reduced Bluetooth baud rate in $MACHINE_RULES"
 fi
 
+# Disable SSH password login, but only if a key has been installed for logging in
+SSHD_CONF="/etc/ssh/sshd_config"
+SSH_KEYS="/data/home/root/.ssh/authorized_keys"
+if grep -qE '^#?PasswordAuthentication[[:space:]]+yes' "$SSHD_CONF"; then
+  if grep -qsE '^[^#]*(ssh-|ecdsa-|sk-)' "$SSH_KEYS"; then
+    sed -i -E 's/^#?PasswordAuthentication[[:space:]]+yes.*/PasswordAuthentication no/' "$SSHD_CONF"
+    echo "Disabled SSH password login in $SSHD_CONF"
+  else
+    echo "[WARNING] No SSH key found in $SSH_KEYS, password login remains enabled"
+  fi
+fi
+
 # Disable redundant time stamp in Node-RED log
 for file in "$SERVICE_DIR/node-red-venus/log/run" "/service/node-red-venus/log/run"; do
   if grep -q 'multilog t ' "$file"; then

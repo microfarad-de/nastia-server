@@ -109,6 +109,7 @@ The following Python modules must be installed manually with `pip3 install <modu
    - Create the symbolic link `/data/inetbox2mqtt`
    - Create all of the required symbolic links for the services, tools and configuration files
    - Enable classic Bluetooth, reduce the baud rate of the Bluetooth adapter and disable the `vesmart-server` service, which interferes with RFCOMM communication
+   - Disable the SSH password login, provided that an SSH key has been added to `/data/home/root/.ssh/authorized_keys`
    - Enable Node-RED access via plain HTTP, required for avoiding periodic connectivity loss when running the dashboard as a home screen app
    - Prevent Venus OS from using the LIN bus adapter of inetbox2mqtt and from probing unknown serial devices. As a side effect, Victron RS485 cables and serial GPS receivers are no longer detected
    - Add a call to itself to `/data/rcS.local`, which Venus OS executes upon every boot
