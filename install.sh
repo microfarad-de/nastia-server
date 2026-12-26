@@ -14,6 +14,12 @@ INSTALL_SCRIPT="/data/nastia-server/install.sh"
 INSTALL_LOG="/data/log/nastia-server/install.log"
 BOOT_SCRIPT="/data/rcS.local"
 
+# Packages required by nastia-server, which are not part of Venus OS
+PACKAGES="git zstd bc"
+PACKAGES_LOG="/data/log/nastia-server/packages.log"
+PACKAGES_LOCK="/run/nastia-server-packages.lock"
+PACKAGES_URL="https://updates.victronenergy.com/feeds/venus/"
+
 # Former location of this script, replaced in $BOOT_SCRIPT
 OLD_INSTALL_SCRIPT="/data/inetbox2mqtt/install.sh"
 OLD_INSTALL_LOG="/data/log/inetbox2mqtt-install.log"
@@ -104,6 +110,40 @@ function addBootHook {
 }
 
 
+# Print the packages which are not installed
+function missingPackages {
+  local package
+  for package in $PACKAGES; do
+    command -v "$package" > /dev/null || echo -n " $package"
+  done
+}
+
+# Install the missing packages, wait for up to one hour for the internet connection
+function installPackages {
+  local i failed=0
+
+  # Exit if another instance is already running
+  exec 9> "$PACKAGES_LOCK"
+  flock -n 9 || return 1
+  exec > "$PACKAGES_LOG" 2>&1
+
+  echo "$(date): Missing packages:$(missingPackages)"
+  for (( i = 0; i < 60; i++ )); do
+    if curl -s -m 20 -o /dev/null "$PACKAGES_URL"; then
+      opkg update && opkg install $(missingPackages)
+      if [[ -z "$(missingPackages)" ]]; then
+        echo "$(date): All packages have been installed"
+        return 0
+      fi
+      (( ++failed >= 3 )) && break
+    fi
+    sleep 60
+  done
+  echo "$(date): [ERROR] Failed to install:$(missingPackages), trying again upon the next boot"
+  return 1
+}
+
+
 # Restore the changes automatically following a firmware update
 mkdir -p "$(dirname "$INSTALL_LOG")"
 addBootHook
@@ -183,5 +223,12 @@ link /data/nastia-server/opt/lynx2.9.0/lynx.cfg /usr/local/etc/lynx.cfg
 link /data/nastia-server/etc/nastia-server.conf /etc/nastia-server.conf
 link /data/nastia-server/etc/cron.d/nastia-server /etc/cron.d/nastia-server
 link /data/nastia-server/etc/logrotate.conf /etc/logrotate.conf
+
+# Install missing packages in the background, as there is no internet connection yet
+# during boot and the installation takes several minutes
+if [[ -n "$(missingPackages)" ]]; then
+  echo "Installing missing packages in the background:$(missingPackages), see $PACKAGES_LOG"
+  ( trap '' HUP; installPackages ) > /dev/null 2>&1 < /dev/null &
+fi
 
 exit 0

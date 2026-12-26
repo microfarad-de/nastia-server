@@ -67,7 +67,7 @@ The following tools are included in this repository and linked by `install.sh` (
 The compiled binaries of the above tools are provided under the `opt` subdirectory. These binaries have been compiled on a Raspberry Pi 3 B+
 running Venus OS version 3.55 (`5.10.110-rpi-venus-4`).
 
-On Venus OS version 3.67 or later, the following Linux packages must be installed with opkg (see Installation section below):
+The following Linux packages are not part of Venus OS version 3.67 or later and are installed by `install.sh` using `opkg`:
 
 * `git`
 * `zstd`
@@ -83,6 +83,7 @@ The following Python modules must be installed manually with `pip3 install <modu
 1. Clone this repository into `/data/nastia-server` on your Victron Venus OS system.
 
    ```bash
+   opkg update && opkg install git   # Only if git is missing
    git clone --recurse-submodules -b venus-os https://github.com/microfarad-de/nastia-server.git /data/nastia-server
    ```
 
@@ -112,20 +113,14 @@ The following Python modules must be installed manually with `pip3 install <modu
    - Disable the SSH password login, provided that an SSH key has been added to `/data/home/root/.ssh/authorized_keys`
    - Enable Node-RED access via plain HTTP, required for avoiding periodic connectivity loss when running the dashboard as a home screen app
    - Prevent Venus OS from using the LIN bus adapter of inetbox2mqtt and from probing unknown serial devices. As a side effect, Victron RS485 cables and serial GPS receivers are no longer detected
+   - Install the missing Linux packages
    - Add a call to itself to `/data/rcS.local`, which Venus OS executes upon every boot
 
    A Venus OS firmware update replaces the root file system and thus removes these changes, while the contents of `/data` are preserved. Calling the script upon every boot restores them automatically. It only changes what is missing, so it is safe to run it repeatedly. The output of the last boot is written to `/data/log/nastia-server/install.log`, which is empty if there was nothing to restore.
 
-   > **Note:** Packages installed with `opkg` are not restored and must be installed again manually following a firmware update.
+   > **Note:** Missing packages are installed in the background as soon as an internet connection is available, which may take several minutes following a firmware update. See `/data/log/nastia-server/packages.log` for the result.
 
-5. On Venus OS version 3.67 or later, install the required packages:
-
-* `opkg update`
-* `opkg install git`
-* `opkg install zstd`
-* `opkg install bc`
-
-6. Reboot the system.
+5. Reboot the system.
 
 ## Updating
 
