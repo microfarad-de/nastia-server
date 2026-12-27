@@ -39,7 +39,7 @@
 #
 # Note:
 # - Configured in nastia-server.conf, see TUYA and F900A
-# - Restarts itself if these settings or the credentials have changed. Invalid settings are
+# - Restarts itself if these settings, the credentials or the time zone have changed. Invalid settings are
 #   reported in the log and ignored.
 # - The credentials are stored in etc/tuya-daemon.local (chmod 600):
 #     <clock name> <device id> <local key>
@@ -82,7 +82,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)),
 sys.path.insert(1, os.path.join(ROOT, 'lib'))
 sys.path.insert(1, os.path.join(ROOT, 'opt/tinytuya'))
 
-from venus_sensor import ConfigError, TEMPERATURE_TYPES, read_config, run_sensors, setup_logging
+from venus_sensor import ConfigError, TEMPERATURE_TYPES, read_config, run_sensors, setup_logging, victron_time_zone
 
 KEY_FILE    = os.path.join(ROOT, 'etc/tuya-daemon.local')
 ADDRESS_URL = 'https://nominatim.openstreetmap.org/reverse'
@@ -142,6 +142,15 @@ def get_time(config, key, default):
     if not match or int(match[1]) > 23 or int(match[2]) > 59:
         raise ConfigError(f"Invalid value: {key} = {text}")
     return int(match[1]) * 60 + int(match[2])
+
+
+# Return the configured time zone, default is the one selected in the Victron GUI
+def get_time_zone(config):
+    zone = config.get('TUYA_TIME_ZONE') or victron_time_zone()
+    # An unknown time zone would silently be treated as UTC
+    if not zone or not os.path.isfile(os.path.join('/usr/share/zoneinfo', zone)):
+        raise ConfigError(f"Unknown time zone: {zone or 'none'} (TUYA_TIME_ZONE)")
+    return zone
 
 
 def parse_location(text):
@@ -466,6 +475,7 @@ class Clock:
 def create(config, keys):
     if not config.get('F900A_ADDRESS'):
         raise ConfigError("No device configured (F900A_ADDRESS)")
+    get_time_zone(config)
     cloud    = Cloud(config, keys) if get_number(config, 'TUYA_CLOUD', '0', 0, 1) else None
     location = Location(config, cloud)
     clock    = Clock(config, keys, location)
@@ -490,8 +500,11 @@ class ConfigWatcher:
     # Ignore the settings of the other scripts
     @staticmethod
     def settings(config):
-        return {key: value for key, value in config.items()
-                if key.startswith(('TUYA_', 'F900A_')) or key in ('SENSOR_TIMEOUT', 'LOG_DIR')}
+        settings = {key: value for key, value in config.items()
+                    if key.startswith(('TUYA_', 'F900A_')) or key in ('SENSOR_TIMEOUT', 'LOG_DIR')}
+        if not settings.get('TUYA_TIME_ZONE'):
+            settings['TUYA_TIME_ZONE'] = victron_time_zone()
+        return settings
 
     def start(self):
         threading.Thread(target=self.run, daemon=True).start()
@@ -542,7 +555,7 @@ def main():
     logging.getLogger('tinytuya').setLevel(logging.CRITICAL)
 
     try:
-        os.environ['TZ'] = config.get('TUYA_TIME_ZONE', 'Europe/Berlin')
+        os.environ['TZ'] = get_time_zone(config)
         time.tzset()
         if dry_run:
             location = Location(config)

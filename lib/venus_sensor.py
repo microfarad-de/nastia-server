@@ -36,6 +36,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)),
 sys.path.insert(1, '/opt/victronenergy/dbus-systemcalc-py/ext/velib_python')
 
 CONFIG_FILE = os.path.join(ROOT, 'etc/nastia-server')  # .conf and .local
+VICTRON_SETTINGS = '/data/conf/settings.xml'
 
 # Victron temperature types
 TEMPERATURE_TYPES = {'battery': 0, 'fridge': 1, 'generic': 2, 'room': 3, 'outdoor': 4}
@@ -64,6 +65,16 @@ def read_config():
             if sep and not key.strip().startswith('#'):
                 config[key.strip()] = value.split('#')[0].strip().strip('"')
     return config
+
+
+# Return the time zone selected in the Victron GUI, the system itself always uses UTC
+def victron_time_zone():
+    try:
+        with open(VICTRON_SETTINGS, encoding='utf-8') as f:
+            match = re.search(r'<TimeZone\b[^>]*>([^<]+)</TimeZone>', f.read())
+    except FileNotFoundError:
+        match = None
+    return match[1].strip().strip('/') if match else ''  # UTC is stored as /UTC
 
 
 # Log to <name>.log
