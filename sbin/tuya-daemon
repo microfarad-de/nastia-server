@@ -39,6 +39,8 @@
 #
 # Note:
 # - Configured in nastia-server.conf, see TUYA and F900A
+# - Restarts itself if these settings or the credentials have changed. Invalid settings are
+#   reported in the log and ignored.
 # - The credentials are stored in etc/tuya-daemon.local (chmod 600):
 #     <clock name> <device id> <local key>
 #     cloud <access id> <access secret>
@@ -68,6 +70,7 @@ import logging
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -100,8 +103,9 @@ F900A_SETTINGS = {
     'WEATHER':          ('97',  {'auto': '0x00', 'today': '0x01', 'tomorrow': '0x02'}),
 }
 
-RETRY_REJECTED = 3600  # Wait time in seconds after the clock didn't accept a setting
-MIN_DISTANCE   = 1000  # Update the Tuya home if the location changed by this distance in meters
+RETRY_REJECTED  = 3600  # Wait time in seconds after the clock didn't accept a setting
+MIN_DISTANCE    = 1000  # Update the Tuya home if the location changed by this distance in meters
+CONFIG_INTERVAL = 10    # Check for changed settings after this time in seconds
 
 log = logging.getLogger('tuya-daemon')
 
@@ -454,6 +458,75 @@ class Clock:
         log.info(f"Brightness: {format_schedule(schedule)}")
 
 
+#----------------------------
+# Main program
+#----------------------------
+
+# Create all objects, raises ConfigError if the configuration is invalid
+def create(config, keys):
+    if not config.get('F900A_ADDRESS'):
+        raise ConfigError("No device configured (F900A_ADDRESS)")
+    cloud    = Cloud(config, keys) if get_number(config, 'TUYA_CLOUD', '0', 0, 1) else None
+    location = Location(config, cloud)
+    clock    = Clock(config, keys, location)
+    kind     = config.get('F900A_TEMPERATURE_TYPE', 'room')
+    if kind not in TEMPERATURE_TYPES:
+        raise ConfigError(f"Invalid value: F900A_TEMPERATURE_TYPE = {kind} (allowed: {', '.join(TEMPERATURE_TYPES)})")
+    sensor = dict(name=clock.name, instance=get_number(config, 'F900A_INSTANCE', '32', 0),
+                  type=TEMPERATURE_TYPES[kind], connection=f'tuya {clock.address}', source=clock,
+                  interval=get_number(config, 'F900A_INTERVAL', '60', 10, convert=float),
+                  offset=get_number(config, 'F900A_TEMPERATURE_OFFSET', '0', convert=float))
+    timeout = get_number(config, 'SENSOR_TIMEOUT', '300', convert=float)
+    return sensor, location, timeout
+
+
+# Restarts the daemon if its settings have changed
+class ConfigWatcher:
+    def __init__(self, config, keys):
+        self.active   = self.settings(config), keys
+        self.previous = self.active  # Result of the last check
+        self.rejected = None         # Invalid settings which have already been reported
+
+    # Ignore the settings of the other scripts
+    @staticmethod
+    def settings(config):
+        return {key: value for key, value in config.items()
+                if key.startswith(('TUYA_', 'F900A_')) or key in ('SENSOR_TIMEOUT', 'LOG_DIR')}
+
+    def start(self):
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            time.sleep(CONFIG_INTERVAL)
+            try:
+                if self.is_changed():
+                    log.info("Settings changed, restarting")
+                    os.kill(os.getpid(), signal.SIGTERM)  # Started again by the service supervisor
+            except Exception as e:
+                log.warning(f"Failed to check the settings: {e}")
+
+    # Return true if there are new and valid settings
+    def is_changed(self):
+        config  = read_config()
+        try:
+            keys = read_keys()
+        except ConfigError:
+            keys = {}  # Reported below
+        current = self.settings(config), keys
+        # The file might still be edited, wait until it stays the same
+        is_stable, self.previous = current == self.previous, current
+        if not is_stable or current in (self.active, self.rejected):
+            return False
+        try:
+            create(config, keys)
+        except ConfigError as e:
+            log.error(f"New settings ignored: {e}")
+            self.rejected = current
+            return False
+        return True
+
+
 def main():
     dry_run = sys.argv[1:] == ['-n']
     if sys.argv[1:] and not dry_run:
@@ -480,20 +553,8 @@ def main():
             print(f"Schedule: {format_schedule(Brightness(config).schedule(now, location.position))}")
             return 0
 
-        if not config.get('F900A_ADDRESS'):
-            raise ConfigError("No device configured (F900A_ADDRESS)")
-        keys     = read_keys()
-        cloud    = Cloud(config, keys) if get_number(config, 'TUYA_CLOUD', '0', 0, 1) else None
-        location = Location(config, cloud)
-        clock    = Clock(config, keys, location)
-        kind     = config.get('F900A_TEMPERATURE_TYPE', 'room')
-        if kind not in TEMPERATURE_TYPES:
-            raise ConfigError(f"Invalid value: F900A_TEMPERATURE_TYPE = {kind} (allowed: {', '.join(TEMPERATURE_TYPES)})")
-        sensor = dict(name=clock.name, instance=get_number(config, 'F900A_INSTANCE', '32', 0),
-                      type=TEMPERATURE_TYPES[kind], connection=f'tuya {clock.address}', source=clock,
-                      interval=get_number(config, 'F900A_INTERVAL', '60', 10, convert=float),
-                      offset=get_number(config, 'F900A_TEMPERATURE_OFFSET', '0', convert=float))
-        timeout = get_number(config, 'SENSOR_TIMEOUT', '300', convert=float)
+        keys = read_keys()
+        sensor, location, timeout = create(config, keys)
     except ConfigError as e:
         log.error(e)
         if not dry_run:
@@ -501,6 +562,7 @@ def main():
         return 1
 
     location.start()
+    ConfigWatcher(config, keys).start()
     run_sensors([sensor], timeout)
     return 0
 
