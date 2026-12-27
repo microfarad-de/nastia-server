@@ -20,14 +20,6 @@ PACKAGES_LOG="/data/log/nastia-server/packages.log"
 PACKAGES_LOCK="/run/nastia-server-packages.lock"
 PACKAGES_URL="https://updates.victronenergy.com/feeds/venus/"
 
-# Web page of the GUI v2 and the script to be added to it
-GUI_PAGE="/var/www/venus/gui-v2/index.html"
-GUI_PATCH="/data/nastia-server/etc/gui-v2-keyboard.html"
-
-# Former location of this script, replaced in $BOOT_SCRIPT
-OLD_INSTALL_SCRIPT="/data/inetbox2mqtt/install.sh"
-OLD_INSTALL_LOG="/data/log/inetbox2mqtt-install.log"
-
 
 # Create or correct a symbolic link, return 0 only if something has been changed
 # $1: target, $2: link name
@@ -66,8 +58,9 @@ function removeObsoleteServices {
   done
 }
 
-# Link the inetbox2mqtt submodule to the directory it expects to be located in
-function linkInetbox {
+# Link the inetbox2mqtt submodule to the directory it expects to be located in and
+# call its own installation script
+function installInetbox {
   local target="/data/nastia-server/opt/inetbox2mqtt"
   local name="/data/inetbox2mqtt"
 
@@ -79,6 +72,12 @@ function linkInetbox {
   else
     link "$target" "$name"
   fi
+
+  if [[ -x "$name/install.sh" ]]; then
+    "$name/install.sh" --no-boot-hook
+  else
+    echo "[WARNING] $name/install.sh not found, skipping the installation of inetbox2mqtt"
+  fi
 }
 
 # Call this script from /data/rcS.local upon every boot
@@ -86,12 +85,6 @@ function linkInetbox {
 # e.g. SetupHelper, start modifying the root file system.
 function addBootHook {
   local first=""
-
-  if grep -qsF "$OLD_INSTALL_SCRIPT" "$BOOT_SCRIPT"; then
-    sed "s|$OLD_INSTALL_SCRIPT|$INSTALL_SCRIPT|g;s|$OLD_INSTALL_LOG|$INSTALL_LOG|g" "$BOOT_SCRIPT" > "$BOOT_SCRIPT.tmp" \
-      && mv "$BOOT_SCRIPT.tmp" "$BOOT_SCRIPT" || return 1
-    echo "Replaced $OLD_INSTALL_SCRIPT in $BOOT_SCRIPT"
-  fi
 
   if ! grep -qsF "$INSTALL_SCRIPT" "$BOOT_SCRIPT"; then
     [[ -f "$BOOT_SCRIPT" ]] && IFS= read -r first < "$BOOT_SCRIPT"
@@ -113,33 +106,6 @@ function addBootHook {
   [[ -x "$BOOT_SCRIPT" ]] || chmod 755 "$BOOT_SCRIPT"
 }
 
-
-# Insert our script into the web page of the GUI v2, replace a previous version of it
-# The page is only changed if it looks as expected, i.e. it still handles the virtual keyboard
-function patchGui {
-  local original="$GUI_PAGE.original"
-  local patched="$GUI_PAGE.patched"
-  local result=1
-
-  # Remove the previous version of the script
-  sed '/<!-- nastia-server keyboard begin -->/,/<!-- nastia-server keyboard end -->/d' "$GUI_PAGE" > "$original"
-
-  if [[ ! -s "$GUI_PATCH" ]]; then
-    echo "[WARNING] $GUI_PATCH not found, skipping $GUI_PAGE"
-  elif ! grep -q 'data-qinputcontext' "$original" || [[ "$(grep -c '^[[:space:]]*</body>' "$original")" != 1 ]]; then
-    echo "[WARNING] $GUI_PAGE has an unknown format, not adding $GUI_PATCH"
-  else
-    # Insert the script in front of the closing tag
-    awk -v patch="$GUI_PATCH" '
-      /^[[:space:]]*<\/body>/ { while ((getline line < patch) > 0) print line }
-      { print }' "$original" > "$patched"
-    if ! cmp -s "$patched" "$GUI_PAGE"; then
-      chmod 644 "$patched" && mv "$patched" "$GUI_PAGE" && echo "Added $GUI_PATCH to $GUI_PAGE" && result=0
-    fi
-  fi
-  rm -f "$original" "$patched"
-  return $result
-}
 
 # Print the packages which are not installed
 function missingPackages {
@@ -226,26 +192,12 @@ fi
 
 removeObsoleteServices
 
-# Create symbolic links for inetbox2mqtt components
-linkInetbox
-linkServices /data/inetbox2mqtt/service
-link /data/inetbox2mqtt/etc/inetbox2mqtt /etc/inetbox2mqtt
-link /data/nastia-server/node-red/settings-user.js /data/home/nodered/.node-red/settings-user.js
-if link /data/inetbox2mqtt/etc/udev/rules.d/zz-serial-starter-override.rules /etc/udev/rules.d/zz-serial-starter-override.rules; then
-  # USB devices have been detected before the rule was in place, thus apply it now
-  udevadm control --reload
-  udevadm trigger --action=add --subsystem-match=tty --property-match=ID_MODEL=FT232R_USB_UART
-  udevadm settle --timeout=10
-fi
-
-# Prevent Venus OS from probing unknown serial devices, e.g. the LIN bus adapter
-# This link is not removed by a firmware update, thus it protects the LIN bus in case
-# the above udev rule is missing. It takes effect upon the next reboot.
-mkdir -p /data/conf/serial-starter.d
-link /data/inetbox2mqtt/etc/serial-starter.d/ignore-unknown.conf /data/conf/serial-starter.d/ignore-unknown.conf
+# Install inetbox2mqtt and truma-gui, protect the LIN bus adapter from Venus OS
+installInetbox
 
 # Create symbolic links for nastia-server components
 linkServices /data/nastia-server/service
+link /data/nastia-server/node-red/settings-user.js /data/home/nodered/.node-red/settings-user.js
 mkdir -p /usr/local/etc
 link /data/nastia-server/opt/logrotate-3.21.0/logrotate /usr/sbin/logrotate
 link /data/nastia-server/opt/msmtp-1.8.24/src/msmtp /usr/bin/msmtp
@@ -254,9 +206,6 @@ link /data/nastia-server/opt/lynx2.9.0/lynx.cfg /usr/local/etc/lynx.cfg
 link /data/nastia-server/etc/nastia-server.conf /etc/nastia-server.conf
 link /data/nastia-server/etc/cron.d/nastia-server /etc/cron.d/nastia-server
 link /data/nastia-server/etc/logrotate.conf /etc/logrotate.conf
-
-# Don't open the virtual keyboard when tapping a small number in the GUI v2, e.g. the heater temperature
-patchGui
 
 # Install missing packages in the background, as there is no internet connection yet
 # during boot and the installation takes several minutes

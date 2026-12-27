@@ -30,9 +30,9 @@ Below is a list of the provided scripts:
 
 * **Bluetooth adapter recovery:** [`bt-attach`](sbin/bt-attach) – Called by `bt-daemon`, attaches the onboard Bluetooth chip again if Venus OS failed to do so upon boot.
 
-* **Temperature sensors:** [`sensor-daemon`](sbin/sensor-daemon) – Publishes temperature/humidity sensors as Victron temperature sensors. Supports reading from files (CPU, Truma heater) and Tuya devices, which are read via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Tuya devices require the file `etc/sensor-daemon.local` (`chmod 600`), containing one line per device: `<name> <device id> <local key>`.
+* **Temperature sensors:** [`sensor-daemon`](sbin/sensor-daemon) – Publishes temperature/humidity sensors as Victron temperature sensors. Supports reading from files (e.g. CPU temperature) and Tuya devices, which are read via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Tuya devices require the file `etc/sensor-daemon.local` (`chmod 600`), containing one line per device: `<name> <device id> <local key>`.
 
-* **Heater controls:** [`heater-daemon`](sbin/heater-daemon) – Adds controls for the Truma heater (heating, room temperature, water, fan and energy source) to the Switches tab of the Victron GUI v2. Uses MQTT for communicating with [`inetbox2mqtt`](https://github.com/microfarad-de/inetbox2mqtt) and works independently of Node-RED.
+* **Truma heater:** [`inetbox2mqtt`](https://github.com/microfarad-de/inetbox2mqtt) – Included as a submodule. Communicates with the Truma CP Plus via the LIN bus, provides its settings and values via MQTT and adds the heater to the Victron GUI v2, including temperature sensors and alarms.
 
 * **GPIO control for non-root users:** [`gpio-daemon`](sbin/gpio-daemon) – Reads GPIO states from temporary files and applies them, while writing selected GPIO states to files.
 
@@ -75,10 +75,7 @@ The following Linux packages are not part of Venus OS version 3.67 or later and 
 * `zstd`
 * `bc`
 
-The following Python modules must be installed manually with `pip3 install <module>`:
-
-* `pyserial`
-* `speedtest-cli`
+All required Python modules are part of Venus OS Large, except for `speedtest-cli`. It is only required for the optional `speed-test` of [`monitor`](bin/monitor), which is disabled by default.
 
 ## Installation
 
@@ -94,8 +91,8 @@ The following Python modules must be installed manually with `pip3 install <modu
    > **Note:** If `/data/inetbox2mqtt` already exists as a directory, move it away first. The installation script replaces it with a symbolic link to the submodule.
 
 2. Configure the following in the Venus GUI at `http://<rpi_ip_address>`:
-   - Enable MQTT access under **Settings > Services**
-   - Enable Node-RED under **Settings > Venus OS Large features**
+   - Enable **MQTT Access** under **Settings > Integrations** (**Settings > Services** in the classic GUI)
+   - Enable **Node-RED** under **Settings > Integrations** (**Settings > Venus OS Large features** in the classic GUI)
 
 3. Edit the configuration files:
    - `etc/nastia-server.conf`
@@ -114,8 +111,7 @@ The following Python modules must be installed manually with `pip3 install <modu
    - Enable classic Bluetooth, reduce the baud rate of the Bluetooth adapter and disable the `vesmart-server` service, which interferes with RFCOMM communication
    - Disable the SSH password login, provided that an SSH key has been added to `/data/home/root/.ssh/authorized_keys`
    - Enable Node-RED access via plain HTTP, required for avoiding periodic connectivity loss when running the dashboard as a home screen app
-   - Prevent Venus OS from using the LIN bus adapter of inetbox2mqtt and from probing unknown serial devices. As a side effect, Victron RS485 cables and serial GPS receivers are no longer detected
-   - Add [`gui-v2-keyboard.html`](etc/gui-v2-keyboard.html) to the web page of the Victron GUI v2, which prevents touch devices from opening the keyboard when tapping a small number, e.g. the heater temperature
+   - Call the [installation script of inetbox2mqtt](https://github.com/microfarad-de/inetbox2mqtt#installation), which among others prevents Venus OS from probing unknown serial devices. As a side effect, Victron RS485 cables and serial GPS receivers are no longer detected
    - Install the missing Linux packages
    - Add a call to itself to `/data/rcS.local`, which Venus OS executes upon every boot
 
@@ -133,6 +129,8 @@ git pull
 git submodule update --init
 ./install.sh
 ```
+
+Reboot the system or restart the affected services afterwards, since the installation script doesn't restart services which are already running.
 
 Commit changes to a submodule in its own directory first (e.g. `opt/inetbox2mqtt`, on the branch `main`), push them, then commit the new submodule version in this repository.
 
