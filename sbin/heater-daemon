@@ -64,7 +64,7 @@ SELECT_DELAY = 3
 COLOR_PENDING   = '#F0962E'
 COLOR_CONFIRMED = '#72B84C'
 COLOR_FAILED    = '#F35C58'
-COLOR_MEASURED  = '#949494'  # Grey, same as the measured temperature of the slider
+COLOR_MEASURED  = '#949494'  # Grey
 
 # Show the result of a new setting for this time in seconds
 CONFIRMED_TIME = 5
@@ -120,9 +120,9 @@ ENERGY = {
 }
 
 # Victron output types
-TYPE_TEMPERATURE = 3
-TYPE_STEPPED     = 4
-TYPE_DROPDOWN    = 6
+TYPE_STEPPED  = 4
+TYPE_DROPDOWN = 6
+TYPE_NUMERIC  = 8
 
 # Victron input type and status
 TYPE_DISCRETE = 0
@@ -134,8 +134,8 @@ MODULE_CONNECTED = 0x100
 # GUI controls, listed in the order of appearance: {output name: (label, type, additional settings)}
 OUTPUTS = {
     'heating': ('Heating (1 Eco, 2 High)', TYPE_STEPPED, {'DimmingMax': len(FAN_LEVELS)}),
-    'room':    ('Room temperature', TYPE_TEMPERATURE,
-                {'DimmingMin': TEMP_MIN, 'DimmingMax': TEMP_MAX, 'StepSize': 1, 'Decimals': 1}),
+    'room':    ('Room temperature', TYPE_NUMERIC,
+                {'DimmingMin': TEMP_MIN, 'DimmingMax': TEMP_MAX, 'StepSize': 1, 'Unit': '/Temperature'}),
     'water':   ('Water (1 Eco, 2 Hot)', TYPE_STEPPED, {'DimmingMax': len(WATER_LEVELS)}),
     'energy':  ('Energy', TYPE_DROPDOWN, {'Labels': list(ENERGY)}),
 }
@@ -231,7 +231,7 @@ class Heater:
         self.measured    = None              # Measured room temperature
         self.water_temp  = None              # Measured water temperature
         self.energy      = None              # Index of the last known energy option
-        self.last_temp   = TEMP_DEFAULT      # Last room temperature other than off, position of the slider
+        self.last_temp   = TEMP_DEFAULT      # Last room temperature other than off, shown while off
         self.last_fan    = FAN_LEVELS[0]     # Last fan setting other than off
         self.last_water  = WATER_LEVELS[0]   # Last water temperature other than off
 
@@ -264,15 +264,16 @@ class Heater:
         energy = self.energy if self.online else None
 
         values = {
-            'room/State':       None if room is None else int(self.heating_on()),
-            'room/Dimming':     room,
-            'room/Measurement': None if room is None else self.measured,
-            'energy/State':     None if energy is None else 1,
-            'energy/Dimming':   energy,
+            'room/State':     None if room is None else int(self.heating_on()),
+            'room/Dimming':   room,
+            'energy/State':   None if energy is None else 1,
+            'energy/Dimming': energy,
         }
         for name in OUTPUTS:
             values[f'{name}/Settings/CustomName'] = self.title(name)
-        # Unlike the slider, the step buttons can't show a measured value
+        # Show the measured temperatures behind the title, as there is no other field for them
+        if self.measured is not None:
+            values['room/Settings/CustomName'] += ' ' + colored(f'{self.measured:.1f} °C', COLOR_MEASURED)
         if self.water_temp is not None:
             values['water/Settings/CustomName'] += ' ' + colored(f'{self.water_temp:.0f} °C', COLOR_MEASURED)
         # No step button is highlighted while off (0), such that pressing any of them is a change
@@ -594,7 +595,7 @@ def create_service(instance, on_input):
     from vedbus import VeDbusService
     service = VeDbusService(SERVICE_NAME, dbus.SystemBus(), register=False)
     # Always connected, the status field shows whether the heater is connected
-    service.add_mandatory_paths(os.path.realpath(__file__), '1.0', 'MQTT', instance, 0, 'Heater', '1.0', 0, 1)
+    service.add_mandatory_paths(os.path.realpath(__file__), '1.0', 'MQTT', instance, 0, 'Truma CP Plus', '1.0', 0, 1)
     service.add_path('/CustomName', 'Heater')
     service.add_path('/State', MODULE_CONNECTED)
 
@@ -604,13 +605,11 @@ def create_service(instance, on_input):
         def callback(path, value):
             return on_input(path[len('/SwitchableOutput/'):], value)
 
-        # The slider and the dropdown have no on/off state which could be changed by the user
+        # Only the step buttons have an on/off state which can be changed by the user
         service.add_path(f'{base}/State', None, writeable=output_type == TYPE_STEPPED, valuetype=int,
                          onchangecallback=callback)
         service.add_path(f'{base}/Dimming', None, writeable=True, onchangecallback=callback,
-                         valuetype=float if output_type == TYPE_TEMPERATURE else int)
-        if output_type == TYPE_TEMPERATURE:
-            service.add_path(f'{base}/Measurement', None)
+                         valuetype=float if output_type == TYPE_NUMERIC else int)
         service.add_path(f'{base}/Status', 0)
         service.add_path(f'{base}/Name', label)
         service.add_path(f'{base}/Settings/Type', output_type)
