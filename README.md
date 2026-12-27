@@ -32,10 +32,7 @@ Below is a list of the provided scripts:
 
 * **Temperature sensors:** [`sensor-daemon`](sbin/sensor-daemon) – Publishes temperatures read from files (e.g. the CPU temperature) as Victron temperature sensors.
 
-* **Tuya devices:** [`tuya-daemon`](sbin/tuya-daemon) – Controls the F900A Smart Weather Clock via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Publishes its temperature and humidity as a Victron temperature sensor, and adjusts its brightness to the sunrise and sunset times at the current location, which is read from the router via SSH. Optionally updates the location of the Tuya home in the Tuya cloud, such that the clock shows the local weather forecast. Requires the file `etc/tuya-daemon.local` (`chmod 600`), containing the following lines:
-  * `<clock name> <device id> <local key>`
-  * `cloud <access id> <access secret>` (only required for the Tuya cloud)
-  * `home <home id>` (only required for the Tuya cloud)
+* **Tuya devices:** [`tuya-daemon`](sbin/tuya-daemon) – Controls the F900A Smart Weather Clock via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Publishes its temperature and humidity as a Victron temperature sensor, and adjusts its brightness to the sunrise and sunset times at the current location. Optionally updates the location of the Tuya home in the Tuya cloud, such that the clock shows the local weather forecast. See [Tuya Clock](#tuya-clock) for the setup instructions.
 
 * **Truma heater:** [`inetbox2mqtt`](https://github.com/microfarad-de/inetbox2mqtt) – Included as a submodule. Communicates with the Truma CP Plus via the LIN bus, provides its settings and values via MQTT and adds the heater to the Victron GUI v2, including temperature sensors and alarms.
 
@@ -102,7 +99,7 @@ All required Python modules are part of Venus OS Large, except for `speedtest-cl
 3. Edit the configuration files:
    - `etc/nastia-server.conf`
    - `opt/inetbox2mqtt/etc/inetbox2mqtt`, see the [inetbox2mqtt documentation](https://github.com/microfarad-de/inetbox2mqtt)
-   - `etc/tuya-daemon.local` (only required for Tuya devices)
+   - `etc/tuya-daemon.local`, see [Tuya Clock](#tuya-clock), also if you don't own this clock
 
 4. Call the installation script:
 
@@ -138,6 +135,41 @@ git submodule update --init
 Reboot the system or restart the affected services afterwards, since the installation script doesn't restart services which are already running.
 
 Commit changes to a submodule in its own directory first (e.g. `opt/inetbox2mqtt`, on the branch `main`), push them, then commit the new submodule version in this repository.
+
+## Tuya Clock
+
+[`tuya-daemon`](sbin/tuya-daemon) controls the F900A Smart Weather Clock. It is configured in the sections `TUYA` and `F900A SMART WEATHER CLOCK` of [`nastia-server.conf`](etc/nastia-server.conf).
+
+If you don't own this clock, disable the service before calling `install.sh` and remove its `MONITOR_SERVICE` entry from `nastia-server.conf`:
+
+```bash
+touch /data/nastia-server/service/tuya-daemon/down
+```
+
+Otherwise proceed as follows:
+
+1. Add the clock to the Tuya app, then determine its device ID and local key as described in the [tinytuya documentation](https://github.com/jasonacox/tinytuya#setup-wizard---getting-local-keys).
+
+2. Create the file `etc/tuya-daemon.local` (`chmod 600`) containing the following lines:
+   - `<clock name> <device id> <local key>`, the name must match `F900A_NAME`
+   - `cloud <access id> <access secret>` (only required if `TUYA_CLOUD = 1`)
+   - `home <home id>` (only required if `TUYA_CLOUD = 1`)
+
+3. Provide the current location. It is read via SSH from the file `TUYA_LOCATION_FILE` on `TUYA_LOCATION_HOST`, containing `<latitude> <longitude>`. On a GL.iNet router, this file can be created by [`geolocate_khr`](https://github.com/microfarad-de/gl-inet/blob/main/geolocate_khr), whose header describes how to restrict the SSH key to reading this file. Add the public key of the Raspberry Pi (`~/.ssh/id_rsa.pub`, create it using `ssh-keygen` if missing) to the router, then connect once in order to accept the host key of the router:
+
+   ```bash
+   ssh root@<router_ip_address> cat /tmp/location
+   ```
+
+   For a fixed location, leave `TUYA_LOCATION_HOST` empty and set `TUYA_LOCATION_DEFAULT`. In this case the Tuya home is not updated.
+
+4. Verify the location and the resulting brightness schedule, this doesn't change any settings:
+
+   ```bash
+   /data/nastia-server/sbin/tuya-daemon -n
+   ```
+
+> **Note:** The automatic brightness uses the night mode of the clock and overwrites its settings in the Tuya app, which shows the bright part of the day as evening. The clock executes the schedule by itself, thus it keeps dimming if the Raspberry Pi is turned off. Set `F900A_AUTO_BRIGHTNESS = 0` to control the brightness using the Tuya app instead.
 
 ## Node-RED Dashboard
 
