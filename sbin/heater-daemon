@@ -46,8 +46,12 @@ sys.path.insert(1, '/opt/victronenergy/dbus-systemcalc-py/ext/velib_python')
 CONFIG_FILE = os.path.join(ROOT, 'etc/nastia-server')  # .conf and .local
 
 SERVICE_NAME = 'com.victronenergy.switch.heater'
-MQTT_HOST    = 'localhost'
-MQTT_PORT    = 1883
+
+# Default values, used if not specified in the configuration file
+MQTT_HOST  = 'localhost'
+MQTT_PORT  = 1883
+MQTT_TOPIC = 'truma'
+INSTANCE   = 40
 
 # Send a setting once more if the heater doesn't confirm it within this time in seconds.
 # Show the actual setting again if it isn't confirmed the second time either
@@ -169,6 +173,15 @@ def read_config():
             if sep and not key.strip().startswith('#'):
                 config[key.strip()] = value.split('#')[0].strip().strip('"')
     return config
+
+
+# Read a number from the configuration, an invalid value must not prevent the daemon from starting
+def read_number(config, key, default):
+    try:
+        return int(config.get(key) or default)
+    except ValueError:
+        log.error(f"Invalid {key}: {config[key]}, using {default}")
+        return default
 
 
 # One setting of the heater
@@ -639,8 +652,10 @@ def main():
     from gi.repository import GLib
     DBusGMainLoop(set_as_default=True)
 
-    topic    = config.get('HEATER_TOPIC', 'truma')
-    instance = int(config.get('HEATER_INSTANCE', 40))
+    host     = config.get('HEATER_MQTT_HOST') or MQTT_HOST
+    port     = read_number(config, 'HEATER_MQTT_PORT', MQTT_PORT)
+    topic    = config.get('HEATER_TOPIC') or MQTT_TOPIC
+    instance = read_number(config, 'HEATER_INSTANCE', INSTANCE)
     client   = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     status   = f'service/{topic}/control_status/'
 
@@ -681,7 +696,7 @@ def main():
         if reason.is_failure:
             log.error(f"MQTT connection refused: {reason}")
         else:
-            log.info("MQTT connected")
+            log.info(f"MQTT connected: {host}:{port}")
             client.subscribe(status + '#', qos=1)
 
     def on_disconnect(client, userdata, flags, reason, properties):
@@ -700,7 +715,7 @@ def main():
     client.on_disconnect = on_disconnect
     client.on_message    = on_message
     client.reconnect_delay_set(1, 30)
-    client.connect_async(MQTT_HOST, MQTT_PORT)
+    client.connect_async(host, port)
     client.loop_start()
     GLib.timeout_add_seconds(1, on_timer)
     GLib.MainLoop().run()
