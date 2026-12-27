@@ -20,6 +20,10 @@ PACKAGES_LOG="/data/log/nastia-server/packages.log"
 PACKAGES_LOCK="/run/nastia-server-packages.lock"
 PACKAGES_URL="https://updates.victronenergy.com/feeds/venus/"
 
+# Web page of the GUI v2 and the script to be added to it
+GUI_PAGE="/var/www/venus/gui-v2/index.html"
+GUI_PATCH="/data/nastia-server/etc/gui-v2-keyboard.html"
+
 # Former location of this script, replaced in $BOOT_SCRIPT
 OLD_INSTALL_SCRIPT="/data/inetbox2mqtt/install.sh"
 OLD_INSTALL_LOG="/data/log/inetbox2mqtt-install.log"
@@ -109,6 +113,33 @@ function addBootHook {
   [[ -x "$BOOT_SCRIPT" ]] || chmod 755 "$BOOT_SCRIPT"
 }
 
+
+# Insert our script into the web page of the GUI v2, replace a previous version of it
+# The page is only changed if it looks as expected, i.e. it still handles the virtual keyboard
+function patchGui {
+  local original="$GUI_PAGE.original"
+  local patched="$GUI_PAGE.patched"
+  local result=1
+
+  # Remove the previous version of the script
+  sed '/<!-- nastia-server keyboard begin -->/,/<!-- nastia-server keyboard end -->/d' "$GUI_PAGE" > "$original"
+
+  if [[ ! -s "$GUI_PATCH" ]]; then
+    echo "[WARNING] $GUI_PATCH not found, skipping $GUI_PAGE"
+  elif ! grep -q 'data-qinputcontext' "$original" || [[ "$(grep -c '^[[:space:]]*</body>' "$original")" != 1 ]]; then
+    echo "[WARNING] $GUI_PAGE has an unknown format, not adding $GUI_PATCH"
+  else
+    # Insert the script in front of the closing tag
+    awk -v patch="$GUI_PATCH" '
+      /^[[:space:]]*<\/body>/ { while ((getline line < patch) > 0) print line }
+      { print }' "$original" > "$patched"
+    if ! cmp -s "$patched" "$GUI_PAGE"; then
+      chmod 644 "$patched" && mv "$patched" "$GUI_PAGE" && echo "Added $GUI_PATCH to $GUI_PAGE" && result=0
+    fi
+  fi
+  rm -f "$original" "$patched"
+  return $result
+}
 
 # Print the packages which are not installed
 function missingPackages {
@@ -223,6 +254,9 @@ link /data/nastia-server/opt/lynx2.9.0/lynx.cfg /usr/local/etc/lynx.cfg
 link /data/nastia-server/etc/nastia-server.conf /etc/nastia-server.conf
 link /data/nastia-server/etc/cron.d/nastia-server /etc/cron.d/nastia-server
 link /data/nastia-server/etc/logrotate.conf /etc/logrotate.conf
+
+# Don't open the virtual keyboard when tapping a small number in the GUI v2, e.g. the heater temperature
+patchGui
 
 # Install missing packages in the background, as there is no internet connection yet
 # during boot and the installation takes several minutes

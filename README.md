@@ -115,6 +115,7 @@ The following Python modules must be installed manually with `pip3 install <modu
    - Disable the SSH password login, provided that an SSH key has been added to `/data/home/root/.ssh/authorized_keys`
    - Enable Node-RED access via plain HTTP, required for avoiding periodic connectivity loss when running the dashboard as a home screen app
    - Prevent Venus OS from using the LIN bus adapter of inetbox2mqtt and from probing unknown serial devices. As a side effect, Victron RS485 cables and serial GPS receivers are no longer detected
+   - Add [`gui-v2-keyboard.html`](etc/gui-v2-keyboard.html) to the web page of the Victron GUI v2, which prevents touch devices from opening the keyboard when tapping a small number, e.g. the heater temperature
    - Install the missing Linux packages
    - Add a call to itself to `/data/rcS.local`, which Venus OS executes upon every boot
 
