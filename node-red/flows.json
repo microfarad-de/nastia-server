@@ -6404,7 +6404,8 @@
         "wires": [
             [
                 "b016a634d4ca03b4",
-                "824ddf9f659fc93b"
+                "824ddf9f659fc93b",
+                "a3f1c27d5e8b4096"
             ],
             [
                 "2c6234848be3af9e"
@@ -7213,6 +7214,26 @@
         ],
         "x": 890,
         "y": 180,
+        "wires": [
+            [
+                "e0a363c704a9509a"
+            ]
+        ]
+    },
+    {
+        "id": "a3f1c27d5e8b4096",
+        "type": "subflow:04a8d6feb3e5bdc7",
+        "z": "c74d4096e08fa272",
+        "name": "",
+        "env": [
+            {
+                "name": "topic",
+                "value": "water",
+                "type": "str"
+            }
+        ],
+        "x": 890,
+        "y": 500,
         "wires": [
             [
                 "e0a363c704a9509a"
