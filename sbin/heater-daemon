@@ -1,0 +1,711 @@
+#!/usr/bin/env python
+#
+# Heater daemon, adds controls for the Truma heater to the
+# Switches tab of the Victron GUI v2
+#
+# This source file is part of the Nastia Server project
+# http://www.github.com/microfarad-de/nastia-server
+#
+# Copyright (C) 2026 Karim Hraibi
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+# Note:
+# - Connects the GUI (D-Bus) with inetbox2mqtt (MQTT), which controls the heater
+# - Only a change made by the user is sent to the heater. A status received from the heater
+#   only updates the GUI, thus the daemon never sends a command on its own, e.g. upon startup
+# - A new setting is sent after a short delay, such that only the last selection takes effect
+# - The color of the title shows whether the heater has applied a new setting:
+#   orange: not confirmed yet, green: confirmed, red: not applied
+# - While the heating is off, the room temperature is only remembered and sent when turning it on
+# - Errors are shown in the status field and as a notification of the GUI
+# - The controls are hidden while the heater is not connected
+# - D-Bus paths: https://github.com/victronenergy/venus/wiki/dbus#switch
+
+import logging
+import logging.handlers
+import os
+import sys
+import time
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..'))
+sys.path.insert(1, '/opt/victronenergy/dbus-systemcalc-py/ext/velib_python')
+
+CONFIG_FILE = os.path.join(ROOT, 'etc/nastia-server')  # .conf and .local
+
+SERVICE_NAME = 'com.victronenergy.switch.heater'
+MQTT_HOST    = 'localhost'
+MQTT_PORT    = 1883
+
+# Send a setting once more if the heater doesn't confirm it within this time in seconds.
+# Show the actual setting again if it isn't confirmed the second time either
+CONFIRM_TIMEOUT = 30
+
+# Delay in seconds between the last change made by the user and sending the command
+SELECT_DELAY = 3
+
+# Title colors, taken from the GUI
+COLOR_PENDING   = '#F0962E'
+COLOR_CONFIRMED = '#72B84C'
+COLOR_FAILED    = '#F35C58'
+COLOR_MEASURED  = '#949494'  # Grey, same as the measured temperature of the slider
+
+# Show the result of a new setting for this time in seconds
+CONFIRMED_TIME = 5
+FAILED_TIME    = 30
+
+# The heater is disconnected if there is no alive message for this time in seconds,
+# inetbox2mqtt sends one every 10 seconds
+ALIVE_TIMEOUT = 60
+
+# Create an alarm if the heater is disconnected for this time in seconds,
+# such that restarting inetbox2mqtt doesn't create one
+DISCONNECT_TIME = 60
+
+# Error codes of the heater, same messages as in the Node-RED dashboard
+ERRORS = {
+    7:  '230V disconnect!',
+    8:  'Gas interrupted!',  # In mix mode
+    17: 'Gas interrupted!',
+}
+ERROR_UNKNOWN      = 'Error code: {}'
+ERROR_DISCONNECTED = 'Connection lost!'
+
+# Notification type: 0=warning, 1=alarm, 2=information
+# An alarm also opens the notification page and activates the buzzer and the alarm relay, if enabled,
+# until the error is resolved or the user acknowledges it
+NOTIFICATION_TYPE  = 1
+NOTIFICATION_TITLE = 'Truma'
+
+# A notification must be tied to a service in order to stay active until it is cleared.
+# Our own service can't be used, as Venus OS doesn't support notifications for switches
+NOTIFICATION_SERVICE = 'com.victronenergy.platform'
+NOTIFICATION_ID      = '/Alarms/Heater/'  # Prefix for identifying our notifications
+
+# Try again after this time in seconds if a notification can't be created, e.g. during startup
+NOTIFICATION_RETRY = 5
+
+# Room temperature range and the value shown if the actual one is not known yet
+TEMP_MIN     = 5
+TEMP_MAX     = 30
+TEMP_DEFAULT = 20
+
+# Settings selected by the step buttons 1, 2, ...
+FAN_LEVELS   = ['eco', 'high']
+WATER_LEVELS = [40, 60]
+
+# Energy options: label -> (energy_mix, el_power_level)
+ENERGY = {
+    'Gas':        ('gas',         0),
+    'Electric 1': ('electricity', 900),
+    'Electric 2': ('electricity', 1800),
+    'Mix 1':      ('mix',         900),
+    'Mix 2':      ('mix',         1800),
+}
+
+# Victron output types
+TYPE_TEMPERATURE = 3
+TYPE_STEPPED     = 4
+TYPE_DROPDOWN    = 6
+
+# Victron input type and status
+TYPE_DISCRETE = 0
+STATUS_OK     = 0
+STATUS_FAULT  = 1
+
+MODULE_CONNECTED = 0x100
+
+# GUI controls, listed in the order of appearance: {output name: (label, type, additional settings)}
+OUTPUTS = {
+    'heating': ('Heating (1 Eco, 2 High)', TYPE_STEPPED, {'DimmingMax': len(FAN_LEVELS)}),
+    'room':    ('Room temperature', TYPE_TEMPERATURE,
+                {'DimmingMin': TEMP_MIN, 'DimmingMax': TEMP_MAX, 'StepSize': 1, 'Decimals': 1}),
+    'water':   ('Water (1 Eco, 2 Hot)', TYPE_STEPPED, {'DimmingMax': len(WATER_LEVELS)}),
+    'energy':  ('Energy', TYPE_DROPDOWN, {'Labels': list(ENERGY)}),
+}
+
+# D-Bus path and title of the status field, shown below the controls
+STATUS_PATH  = '/GenericInput/status'
+STATUS_TITLE = 'Status'
+
+
+# The GUI always sorts the controls by their name. Invisible characters (zero width space) in front
+# of the name establish the above order, as they are sorted after the letters
+def gui_name(name, color=None, suffix=''):
+    label = OUTPUTS[name][0] + suffix
+    return '\u200b' * list(OUTPUTS).index(name) + (colored(label, color) if color else label)
+
+
+def colored(text, color):
+    return f'<font color="{color}">{text}</font>'
+
+
+log = logging.getLogger('heater-daemon')
+
+
+# Parse the configuration files, the .local file has priority (see lib/config.sh)
+def read_config():
+    config = {}
+    for ext in ('.conf', '.local'):
+        try:
+            with open(CONFIG_FILE + ext) as f:
+                lines = f.read().splitlines()
+        except FileNotFoundError:
+            continue
+        for line in lines:
+            key, sep, value = line.partition('=')
+            if sep and not key.strip().startswith('#'):
+                config[key.strip()] = value.split('#')[0].strip().strip('"')
+    return config
+
+
+# One setting of the heater
+class Setting:
+    def __init__(self, key, parse):
+        self.key      = key    # MQTT key
+        self.parse    = parse  # Converts the received text
+        self.reported = None   # Last value reported by the heater
+        self.pending  = None   # Value selected by the user, not confirmed yet
+        self.output   = None   # GUI control which has been used for selecting it
+        self.deadline = 0      # Time when to give up waiting for the confirmation
+        self.retried  = False  # The value has already been sent twice
+
+    # The value to be shown
+    def value(self):
+        return self.reported if self.pending is None else self.pending
+
+
+# Control logic, independent of MQTT and D-Bus
+# send(key, value): send a command to the heater, returns False upon failure
+# show(values): update the GUI, {D-Bus path relative to /SwitchableOutput: value}
+# show_status(message): update the status field, 'OK', an error message or None to hide it
+# notify(message): called upon a change of the alarm, None clears it
+class Heater:
+    def __init__(self, send, show, show_status, notify, clock=time.monotonic):
+        self.send        = send
+        self.show        = show
+        self.show_status = show_status
+        self.notify      = notify
+        self.clock       = clock
+
+        self.temp  = Setting('target_temp_room', float)
+        self.fan   = Setting('heating_mode', str)
+        self.water = Setting('target_temp_water', float)
+        self.mix   = Setting('energy_mix', str)
+        self.power = Setting('el_power_level', int)
+        self.settings = {s.key: s for s in (self.temp, self.fan, self.water, self.mix, self.power)}
+
+        self.online      = False
+        self.last_alive  = None              # Time of the last alive message
+        self.lost_time   = None              # Time when the connection has been lost, None: connected or never been
+        self.error       = None              # Error code of the heater, 0: no error
+        self.alarm       = None              # Message of the current alarm
+        self.queue       = {}                # Settings to be sent: {setting: value}
+        self.queue_time  = 0                 # Time when to send them
+        self.results     = {}                # Results to be shown: {output name: (success, end time)}
+        self.measured    = None              # Measured room temperature
+        self.water_temp  = None              # Measured water temperature
+        self.energy      = None              # Index of the last known energy option
+        self.last_temp   = TEMP_DEFAULT      # Last room temperature other than off, position of the slider
+        self.last_fan    = FAN_LEVELS[0]     # Last fan setting other than off
+        self.last_water  = WATER_LEVELS[0]   # Last water temperature other than off
+
+    #
+    # GUI output
+    #
+
+    def heating_on(self):
+        return self.temp.value() not in (None, 0)
+
+    def is_pending(self, name):
+        return any(s.pending is not None and s.output == name for s in self.settings.values())
+
+    # Title of a control, its color shows the progress of a new setting
+    def title(self, name):
+        if self.is_pending(name):
+            return gui_name(name, COLOR_PENDING)
+        if name in self.results:
+            success, _ = self.results[name]
+            return gui_name(name, COLOR_CONFIRMED) if success else gui_name(name, COLOR_FAILED, ': not applied')
+        return gui_name(name)
+
+    def refresh(self):
+        room = heating = water = None  # Hides the control
+        if self.online and self.temp.reported is not None:
+            room    = self.last_temp
+            heating = FAN_LEVELS.index(self.last_fan) + 1 if self.heating_on() else 0
+        if self.online and self.water.reported is not None:
+            water = self.water_level(self.water.value()) if self.water.value() else 0
+        energy = self.energy if self.online else None
+
+        values = {
+            'room/State':       None if room is None else int(self.heating_on()),
+            'room/Dimming':     room,
+            'room/Measurement': None if room is None else self.measured,
+            'energy/State':     None if energy is None else 1,
+            'energy/Dimming':   energy,
+        }
+        for name in OUTPUTS:
+            values[f'{name}/Settings/CustomName'] = self.title(name)
+        # Unlike the slider, the step buttons can't show a measured value
+        if self.water_temp is not None:
+            values['water/Settings/CustomName'] += ' ' + colored(f'{self.water_temp:.0f} °C', COLOR_MEASURED)
+        # No step button is highlighted while off (0), such that pressing any of them is a change
+        for name, level in (('heating', heating), ('water', water)):
+            values[f'{name}/State']   = None if level is None else int(level > 0)
+            values[f'{name}/Dimming'] = level
+        self.show(values)
+
+        if self.last_alive is None:
+            self.show_status(None)
+        elif not self.online:
+            self.show_status(ERROR_DISCONNECTED)
+        else:
+            self.show_status(None if self.error is None else self.error_message())
+
+    def error_message(self):
+        return ERRORS.get(self.error, ERROR_UNKNOWN.format(self.error)) if self.error else 'OK'
+
+    # Step button closest to a temperature, e.g. a boost set on the CP Plus is shown as Hot
+    @staticmethod
+    def water_level(temp):
+        return min(range(len(WATER_LEVELS)), key=lambda i: abs(WATER_LEVELS[i] - temp)) + 1
+
+    #
+    # Status received from the heater, never sends a command
+    #
+
+    def on_status(self, key, value):
+        if key == 'alive':
+            first = self.last_alive is None
+            self.last_alive = self.clock()
+            self.set_online(value == 'ON')
+            if first:
+                self.refresh()
+            return
+        setting = self.settings.get(key)
+        try:
+            if key == 'current_temp_room':
+                self.measured = float(value)
+            elif key == 'current_temp_water':
+                self.water_temp = float(value)
+            elif key == 'error_code':
+                self.error = int(value)
+                self.update_alarm()
+            elif setting:
+                setting.reported = setting.parse(value)
+            else:
+                return
+        except ValueError:
+            log.error(f"Invalid status: {key}={value!r}")
+            return
+        if setting and setting not in self.queue and setting.pending is not None and setting.reported == setting.pending:
+            log.info(f"Confirmed: {key}={setting.pending}")
+            self.finish(setting, True)
+        self.remember()
+        self.refresh()
+
+    # Create an alarm upon an error and clear it once the error is resolved
+    def update_alarm(self):
+        alarm = self.alarm
+        if self.online:
+            if self.error is not None:
+                alarm = self.error_message() if self.error else None
+            elif alarm == ERROR_DISCONNECTED:
+                alarm = None
+        elif self.lost_time is not None and self.clock() - self.lost_time >= DISCONNECT_TIME:
+            alarm = ERROR_DISCONNECTED
+        # Otherwise keep the previous alarm, e.g. during a short interruption
+        if alarm != self.alarm:
+            self.alarm = alarm
+            if alarm:
+                log.warning(f"Alarm: {alarm}")
+            else:
+                log.info("Alarm cleared")
+            self.notify(alarm)
+
+    # A new setting has been confirmed or has failed. If a control has several settings, then
+    # show the success once all of them are confirmed and don't let it hide a failure
+    def finish(self, setting, success):
+        setting.pending = None
+        name = setting.output
+        if not success:
+            self.results[name] = (False, self.clock() + FAILED_TIME)
+        elif not self.is_pending(name) and name not in self.results:
+            self.results[name] = (True, self.clock() + CONFIRMED_TIME)
+
+    # Remember the last settings, shown and used again after the heating or the water has been off
+    def remember(self):
+        if self.temp.value():
+            self.last_temp = min(max(round(self.temp.value()), TEMP_MIN), TEMP_MAX)
+        if self.fan.value() in FAN_LEVELS:
+            self.last_fan = self.fan.value()
+        if self.water.value():
+            self.last_water = WATER_LEVELS[self.water_level(self.water.value()) - 1]
+        energy = (self.mix.value(), self.power.value())
+        if energy in ENERGY.values():
+            self.energy = list(ENERGY.values()).index(energy)
+
+    def set_online(self, online):
+        if online == self.online:
+            return
+        self.online    = online
+        self.lost_time = None if online else self.clock()
+        log.info("Heater connected" if online else "Heater disconnected")
+        self.update_alarm()
+        if not online:
+            self.queue.clear()
+            self.results.clear()
+            for setting in self.settings.values():
+                setting.pending = None
+        self.remember()
+        self.refresh()
+
+    # The connection to the MQTT broker is lost, it sends the current status again upon reconnecting
+    def on_mqtt_lost(self):
+        self.set_online(False)
+        self.measured = self.water_temp = self.energy = self.error = None
+        for setting in self.settings.values():
+            setting.reported = None
+
+    #
+    # User input, returns False to reject it
+    #
+
+    def on_input(self, path, value):
+        if not self.online or self.temp.reported is None:
+            log.warning(f"Rejected: {path}={value!r}, heater is not connected")
+            return False
+        if value is None or not self.handle_input(path, value):
+            log.warning(f"Rejected: {path}={value!r}")
+            return False
+        self.remember()
+        return True
+
+    def handle_input(self, path, value):
+        name, _, item = path.partition('/')
+        self.results.pop(name, None)
+        if name == 'room':
+            if not TEMP_MIN <= value <= TEMP_MAX:
+                return False
+            self.last_temp = round(value)
+            if self.heating_on():
+                self.command(name, self.temp, self.last_temp)
+        elif name == 'energy':
+            if not 0 <= value < len(ENERGY):
+                return False
+            mix, power = list(ENERGY.values())[value]
+            self.command(name, self.mix, mix)
+            self.command(name, self.power, power)
+        else:
+            # Step buttons: State is written by the on/off button, Dimming by the numbered ones
+            levels, last, function = {
+                'heating': (FAN_LEVELS,   self.last_fan,   self.set_heating),
+                'water':   (WATER_LEVELS, self.last_water, self.set_water),
+            }[name]
+            if item == 'State':
+                function(last if value else None)
+            elif 1 <= value <= len(levels):
+                function(levels[value - 1])
+            else:
+                return False
+        self.queue_time = self.clock() + SELECT_DELAY
+        return True
+
+    # Queue a command, it is already shown in the GUI
+    def command(self, name, setting, value):
+        self.queue[setting] = value
+        setting.pending     = value
+        setting.output      = name
+        setting.retried     = False
+        setting.deadline    = self.clock() + SELECT_DELAY + CONFIRM_TIMEOUT
+
+    def send_queue(self):
+        for setting, value in self.queue.items():
+            if self.send(setting.key, value):
+                log.info(f"Sent: {setting.key}={value}")
+            else:
+                log.error(f"Failed to send: {setting.key}={value}")
+                self.finish(setting, False)
+        self.queue.clear()
+
+    # Same behavior as the Node-RED dashboard: the fan is turned off and on together with the heating
+    def set_heating(self, fan):
+        if not fan:
+            self.command('heating', self.temp, 0)
+        elif not self.heating_on():
+            self.command('heating', self.temp, self.last_temp)
+        self.command('heating', self.fan, fan or 'off')
+
+    def set_water(self, temp):
+        self.command('water', self.water, temp or 0)
+
+    #
+    # Called periodically
+    #
+
+    def on_timer(self):
+        now     = self.clock()
+        changed = False
+        if self.online and now - self.last_alive >= ALIVE_TIMEOUT:
+            self.set_online(False)
+        self.update_alarm()
+        if self.queue and now >= self.queue_time:
+            self.send_queue()
+            changed = True
+        for name in [n for n, (_, end) in self.results.items() if now >= end]:
+            del self.results[name]
+            changed = True
+        for setting in self.settings.values():
+            if setting.pending is not None and now >= setting.deadline:
+                # The status is only sent upon a change, so there is none if the value was already set
+                success = setting.reported == setting.pending
+                if not success:
+                    # The heater sometimes doesn't report a new setting until it receives another command
+                    if not setting.retried and self.send(setting.key, setting.pending):
+                        log.info(f"Sent again: {setting.key}={setting.pending}")
+                        setting.retried  = True
+                        setting.deadline = now + CONFIRM_TIMEOUT
+                        continue
+                    log.error(f"Not confirmed: {setting.key}={setting.pending}, still {setting.reported}")
+                self.finish(setting, success)
+                changed = True
+        if changed:
+            self.remember()
+            self.refresh()
+
+
+# Shows the current alarm as a notification of the GUI
+# All calls are asynchronous, as waiting for a reply would block the other functions
+class Notifier:
+    def __init__(self, bus, clock=time.monotonic):
+        self.bus     = bus
+        self.clock   = clock
+        self.message = None   # Alarm to be shown
+        self.shown   = None   # Alarm which has been created: (message, index, ID)
+        self.busy    = False  # Waiting for a reply
+        self.retry   = 0      # Time of the next attempt
+        self.count   = 0
+        self.clear_old()
+
+    def call(self, path, method, signature, args, on_reply, on_error):
+        self.bus.call_async('com.victronenergy.platform', f'/Notifications{path}', 'com.victronenergy.BusItem',
+                            method, signature, args, on_reply, on_error)
+
+    # Clear the notifications left behind if the daemon has been stopped during an alarm
+    def clear_old(self):
+        self.busy = True
+
+        def on_reply(items):
+            for path, value in items.items():
+                index, _, item = str(path).partition('/')
+                if item == 'Trigger' and str(value).startswith(NOTIFICATION_ID):
+                    self.acknowledge(index)
+            self.busy = False
+            self.update()
+
+        def on_error(error):
+            self.busy = False  # Venus OS is still starting, thus there are no notifications
+
+        self.call('', 'GetValue', '', (), on_reply, on_error)
+
+    def set(self, message):
+        self.message = message
+        self.retry   = 0
+        self.update()
+
+    # Also called periodically in order to try again
+    def update(self):
+        if self.busy:
+            return
+        if self.shown and self.shown[0] != self.message:
+            self.clear(*self.shown[1:])
+            self.shown = None
+        if self.message and not self.shown and self.clock() >= self.retry:
+            self.create(self.message)
+
+    def create(self, message):
+        self.busy  = True
+        self.retry = self.clock() + NOTIFICATION_RETRY
+        self.count += 1
+        ident = f'{NOTIFICATION_ID}{int(time.time())}-{self.count}'
+
+        def on_reply(index):
+            self.busy = False
+            if index >= 0:
+                log.info(f"Notification created: {message}")
+                self.shown = (message, int(index), ident)
+                self.update()  # The alarm may have changed in the meantime
+            else:
+                log.error(f"Notification rejected: {int(index)}")
+
+        def on_error(error):
+            self.busy = False
+            log.info(f"Notification not possible yet: {error}")
+
+        text = '\t'.join((str(NOTIFICATION_TYPE), NOTIFICATION_TITLE, message, NOTIFICATION_SERVICE, ident))
+        self.call('/Inject', 'SetValue', 'v', (text,), on_reply, on_error)
+
+    # Venus OS reuses the index, make sure that it is still our notification
+    def clear(self, index, ident):
+        def on_reply(trigger):
+            if trigger == ident:
+                self.acknowledge(index)
+
+        self.call(f'/{index}/Trigger', 'GetValue', '', (), on_reply, self.on_clear_error)
+
+    def acknowledge(self, index):
+        for item, value in (('Active', 0), ('Acknowledged', 1)):
+            self.call(f'/{index}/{item}', 'SetValue', 'v', (value,), lambda result: None, self.on_clear_error)
+
+    @staticmethod
+    def on_clear_error(error):
+        log.warning(f"Failed to clear the notification: {error}")
+
+
+# Create a Victron switch, on_input(path, value) is called when the user changes a control
+def create_service(instance, on_input):
+    import dbus
+    from vedbus import VeDbusService
+    service = VeDbusService(SERVICE_NAME, dbus.SystemBus(), register=False)
+    # Always connected, the status field shows whether the heater is connected
+    service.add_mandatory_paths(os.path.realpath(__file__), '1.0', 'MQTT', instance, 0, 'Heater', '1.0', 0, 1)
+    service.add_path('/CustomName', 'Heater')
+    service.add_path('/State', MODULE_CONNECTED)
+
+    for name, (label, output_type, settings) in OUTPUTS.items():
+        base = f'/SwitchableOutput/{name}'
+
+        def callback(path, value):
+            return on_input(path[len('/SwitchableOutput/'):], value)
+
+        # The slider and the dropdown have no on/off state which could be changed by the user
+        service.add_path(f'{base}/State', None, writeable=output_type == TYPE_STEPPED, valuetype=int,
+                         onchangecallback=callback)
+        service.add_path(f'{base}/Dimming', None, writeable=True, onchangecallback=callback,
+                         valuetype=float if output_type == TYPE_TEMPERATURE else int)
+        if output_type == TYPE_TEMPERATURE:
+            service.add_path(f'{base}/Measurement', None)
+        service.add_path(f'{base}/Status', 0)
+        service.add_path(f'{base}/Name', label)
+        service.add_path(f'{base}/Settings/Type', output_type)
+        service.add_path(f'{base}/Settings/ValidTypes', 1 << output_type)
+        service.add_path(f'{base}/Settings/CustomName', gui_name(name))
+        service.add_path(f'{base}/Settings/Group', 'Heater')
+        service.add_path(f'{base}/Settings/ShowUIControl', 1)
+        service.add_path(f'{base}/Settings/Adjustable', 0)
+        for key, value in settings.items():
+            service.add_path(f'{base}/Settings/{key}', value)
+
+    # Status field, the value selects one of the labels: 0=OK, 1=error message
+    service.add_path(f'{STATUS_PATH}/Value', None)
+    service.add_path(f'{STATUS_PATH}/Status', STATUS_OK)
+    service.add_path(f'{STATUS_PATH}/Name', STATUS_TITLE)
+    service.add_path(f'{STATUS_PATH}/Settings/Type', TYPE_DISCRETE)
+    service.add_path(f'{STATUS_PATH}/Settings/ValidTypes', 1 << TYPE_DISCRETE)
+    service.add_path(f'{STATUS_PATH}/Settings/Labels', ['OK', ''])
+    service.add_path(f'{STATUS_PATH}/Settings/PrimaryLabel', 'Truma')
+    service.add_path(f'{STATUS_PATH}/Settings/CustomName', '\u200b' * len(OUTPUTS) + STATUS_TITLE)
+    service.add_path(f'{STATUS_PATH}/Settings/Group', 'Heater')
+    service.add_path(f'{STATUS_PATH}/Settings/ShowUIInput', 1)
+    service.register()
+    return service
+
+
+def main():
+    config  = read_config()
+    log_dir = config.get('LOG_DIR', '/var/log/nastia-server')
+    handler = logging.handlers.WatchedFileHandler(os.path.join(log_dir, 'heater-daemon.log'))
+    logging.Formatter.converter = time.gmtime
+    logging.basicConfig(level=logging.INFO, handlers=[handler],
+                        format='%(asctime)s UTC: [%(levelname)s] %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
+    log.info("Heater daemon started")
+
+    import dbus
+    import paho.mqtt.client as mqtt
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+    DBusGMainLoop(set_as_default=True)
+
+    topic    = config.get('HEATER_TOPIC', 'truma')
+    instance = int(config.get('HEATER_INSTANCE', 40))
+    client   = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    status   = f'service/{topic}/control_status/'
+
+    # Execute a function in the main thread, after the current event has been handled
+    def call_soon(function, *args):
+        GLib.idle_add(lambda: function(*args) and False)
+
+    # Neither retained nor queued, such that an old command is never executed later on
+    def send(key, value):
+        if not client.is_connected():
+            return False
+        return client.publish(f'service/{topic}/set/{key}', str(value), qos=0, retain=False).rc == mqtt.MQTT_ERR_SUCCESS
+
+    def show(values):
+        with service as s:
+            for path, value in values.items():
+                s[f'/SwitchableOutput/{path}'] = value
+
+    # The new value is stored after returning, refresh the GUI afterwards
+    def on_input(path, value):
+        accepted = heater.on_input(path, value)
+        call_soon(heater.refresh)
+        return accepted
+
+    def show_status(message):
+        error = message not in (None, 'OK')
+        with service as s:
+            s[f'{STATUS_PATH}/Settings/Labels'] = ['OK', message if error else '']
+            s[f'{STATUS_PATH}/Status']          = STATUS_FAULT if error else STATUS_OK
+            s[f'{STATUS_PATH}/Value']           = None if message is None else int(error)
+
+    notifier = Notifier(dbus.SystemBus())
+    heater   = Heater(send, show, show_status, notifier.set)
+    service  = create_service(instance, on_input)
+
+    # The MQTT callbacks are called within a different thread, handle everything in the main thread
+    def on_connect(client, userdata, flags, reason, properties):
+        if reason.is_failure:
+            log.error(f"MQTT connection refused: {reason}")
+        else:
+            log.info("MQTT connected")
+            client.subscribe(status + '#', qos=1)
+
+    def on_disconnect(client, userdata, flags, reason, properties):
+        log.warning(f"MQTT disconnected: {reason}")
+        call_soon(heater.on_mqtt_lost)
+
+    def on_message(client, userdata, message):
+        call_soon(heater.on_status, message.topic[len(status):], message.payload.decode(errors='replace'))
+
+    def on_timer():
+        heater.on_timer()
+        notifier.update()
+        return True
+
+    client.on_connect    = on_connect
+    client.on_disconnect = on_disconnect
+    client.on_message    = on_message
+    client.reconnect_delay_set(1, 30)
+    client.connect_async(MQTT_HOST, MQTT_PORT)
+    client.loop_start()
+    GLib.timeout_add_seconds(1, on_timer)
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

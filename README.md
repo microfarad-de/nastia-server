@@ -32,6 +32,8 @@ Below is a list of the provided scripts:
 
 * **Temperature sensors:** [`sensor-daemon`](sbin/sensor-daemon) – Publishes temperature/humidity sensors as Victron temperature sensors. Supports reading from files (CPU, Truma heater) and Tuya devices, which are read via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Tuya devices require the file `etc/sensor-daemon.local` (`chmod 600`), containing one line per device: `<name> <device id> <local key>`.
 
+* **Heater controls:** [`heater-daemon`](sbin/heater-daemon) – Adds controls for the Truma heater (heating, room temperature, water, fan and energy source) to the Switches tab of the Victron GUI v2. Uses MQTT for communicating with [`inetbox2mqtt`](https://github.com/microfarad-de/inetbox2mqtt) and works independently of Node-RED.
+
 * **GPIO control for non-root users:** [`gpio-daemon`](sbin/gpio-daemon) – Reads GPIO states from temporary files and applies them, while writing selected GPIO states to files.
 
 * **Serial console:** [`serial-console`](bin/serial-console) – A serial console using PySerial. Connects to a serial device with configurable baud rate and optional timestamps.
