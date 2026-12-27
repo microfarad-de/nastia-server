@@ -30,7 +30,12 @@ Below is a list of the provided scripts:
 
 * **Bluetooth adapter recovery:** [`bt-attach`](sbin/bt-attach) – Called by `bt-daemon`, attaches the onboard Bluetooth chip again if Venus OS failed to do so upon boot.
 
-* **Temperature sensors:** [`sensor-daemon`](sbin/sensor-daemon) – Publishes temperature/humidity sensors as Victron temperature sensors. Supports reading from files (e.g. CPU temperature) and Tuya devices, which are read via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Tuya devices require the file `etc/sensor-daemon.local` (`chmod 600`), containing one line per device: `<name> <device id> <local key>`.
+* **Temperature sensors:** [`sensor-daemon`](sbin/sensor-daemon) – Publishes temperatures read from files (e.g. the CPU temperature) as Victron temperature sensors.
+
+* **Tuya devices:** [`tuya-daemon`](sbin/tuya-daemon) – Controls the F900A Smart Weather Clock via the local network using [`tinytuya`](https://github.com/microfarad-de/tinytuya). Publishes its temperature and humidity as a Victron temperature sensor, and adjusts its brightness to the sunrise and sunset times at the current location, which is read from the router via SSH. Optionally updates the location of the Tuya home in the Tuya cloud, such that the clock shows the local weather forecast. Requires the file `etc/tuya-daemon.local` (`chmod 600`), containing the following lines:
+  * `<clock name> <device id> <local key>`
+  * `cloud <access id> <access secret>` (only required for the Tuya cloud)
+  * `home <home id>` (only required for the Tuya cloud)
 
 * **Truma heater:** [`inetbox2mqtt`](https://github.com/microfarad-de/inetbox2mqtt) – Included as a submodule. Communicates with the Truma CP Plus via the LIN bus, provides its settings and values via MQTT and adds the heater to the Victron GUI v2, including temperature sensors and alarms.
 
@@ -97,7 +102,7 @@ All required Python modules are part of Venus OS Large, except for `speedtest-cl
 3. Edit the configuration files:
    - `etc/nastia-server.conf`
    - `opt/inetbox2mqtt/etc/inetbox2mqtt`, see the [inetbox2mqtt documentation](https://github.com/microfarad-de/inetbox2mqtt)
-   - `etc/sensor-daemon.local` (only required for Tuya devices)
+   - `etc/tuya-daemon.local` (only required for Tuya devices)
 
 4. Call the installation script:
 

@@ -1,0 +1,509 @@
+#!/usr/bin/env python
+#
+# Tuya daemon, manages Tuya devices from Victron Venus OS
+#
+# F900A Smart Weather Clock, controlled via the local network:
+# - Publishes its temperature and humidity as a Victron temperature sensor
+# - Adjusts its brightness to the sunrise and sunset times at the current location
+# - Applies the settings specified in nastia-server.conf
+#
+# Tuya cloud, optional:
+# - Updates the location of the Tuya home, which is used for the weather forecast
+#
+# This source file is part of the following repository:
+# http://www.github.com/microfarad-de/nastia-server
+#
+# Please visit:
+#   http://www.microfarad.de
+#   http://www.github.com/microfarad-de
+#
+# Copyright (C) 2026 Karim Hraibi (khraibi@gmail.com)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+
+# Usage: tuya-daemon [-n]
+#   -n  print the location, the sun times and the brightness schedule, then exit
+#       without contacting the clock or the Tuya cloud
+#
+# Note:
+# - Configured in nastia-server.conf, see TUYA and F900A
+# - The credentials are stored in etc/tuya-daemon.local (chmod 600):
+#     <clock name> <device id> <local key>
+#     cloud <access id> <access secret>
+#     home <home id>
+#   This is a separate file since nastia-server.local is evaluated by the shell scripts,
+#   thus special characters within a key could break them.
+#
+# Brightness schedule of the F900A (data point 101), 13 bytes:
+#   0     night mode on/off
+#   1     current level, corrected by the clock according to the schedule
+#   2-4   day, evening and night level (0 to 5)
+#   5-8   evening start and end (hour, minute, hour, minute)
+#   9-12  night start and end
+# - The clock runs the schedule by itself. The end times are inclusive (e.g. 7:59).
+# - The day level applies outside of the evening and the night. We use the evening for the
+#   bright part of the day and the day level for the rest, i.e. in the morning and evening.
+#   Thus one update per day is sufficient, but the Tuya app shows the bright part as evening.
+# - NEVER write an empty or incomplete schedule, the clock would fill it with random values and
+#   turn dark. It doesn't check the values either.
+# - The clock doesn't return the schedule upon request, only as a response to writing it.
+
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import math
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import types
+import urllib.request
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..'))
+sys.path.insert(1, os.path.join(ROOT, 'lib'))
+sys.path.insert(1, os.path.join(ROOT, 'opt/tinytuya'))
+
+from venus_sensor import ConfigError, TEMPERATURE_TYPES, read_config, run_sensors, setup_logging
+
+KEY_FILE    = os.path.join(ROOT, 'etc/tuya-daemon.local')
+ADDRESS_URL = 'https://nominatim.openstreetmap.org/reverse'
+USER_AGENT  = 'tuya-daemon/1.0'
+
+# F900A data points
+DP_TEMPERATURE = '1'    # 0.1 degrees Celsius
+DP_HUMIDITY    = '2'    # %
+DP_SCHEDULE    = '101'
+
+# Settings of the F900A which are returned upon request:
+# name in nastia-server.conf: (data point, {value in nastia-server.conf: value of the data point})
+F900A_SETTINGS = {
+    'TIME_FORMAT':      ('18',  {'12h': '12h', '24h': '24h'}),
+    'DATE_FORMAT':      ('106', {'month-day': False, 'day-month': True}),
+    'TEMPERATURE_UNIT': ('9',   {'c': 'c', 'f': 'f'}),
+    'SECONDS_BLINK':    ('103', {'0': True, '1': False}),
+    'WEATHER':          ('97',  {'auto': '0x00', 'today': '0x01', 'tomorrow': '0x02'}),
+}
+
+RETRY_REJECTED = 3600  # Wait time in seconds after the clock didn't accept a setting
+MIN_DISTANCE   = 1000  # Update the Tuya home if the location changed by this distance in meters
+
+log = logging.getLogger('tuya-daemon')
+
+
+#----------------------------
+# Configuration
+#----------------------------
+
+# Return {name: [values]}
+def read_keys():
+    try:
+        with open(KEY_FILE) as f:
+            lines = [line.split() for line in f if line.strip() and not line.startswith('#')]
+    except FileNotFoundError:
+        raise ConfigError(f"{KEY_FILE} not found")
+    return {fields[0]: fields[1:] for fields in lines}
+
+
+def get_number(config, key, default, low=-math.inf, high=math.inf, convert=int):
+    text = config.get(key, default)
+    try:
+        value = convert(text)
+        if low <= value <= high:
+            return value
+    except ValueError:
+        pass
+    raise ConfigError(f"Invalid value: {key} = {text}")
+
+
+# Return the time HH:MM in minutes
+def get_time(config, key, default):
+    text  = config.get(key, default)
+    match = re.fullmatch(r'(\d{1,2}):(\d{2})', text)
+    if not match or int(match[1]) > 23 or int(match[2]) > 59:
+        raise ConfigError(f"Invalid value: {key} = {text}")
+    return int(match[1]) * 60 + int(match[2])
+
+
+def parse_location(text):
+    try:
+        lat, lon = (float(field) for field in text.split()[:2])
+    except ValueError:
+        raise ValueError(f"invalid location: {text.strip()!r}")
+    if not (abs(lat) <= 90 and abs(lon) <= 180):
+        raise ValueError(f"invalid location: {text.strip()!r}")
+    return lat, lon
+
+
+#----------------------------
+# Location
+#----------------------------
+
+# Return the distance in meters between two locations
+def distance(a, b):
+    x = math.radians((b[1] - a[1] + 180) % 360 - 180) * math.cos(math.radians((a[0] + b[0]) / 2))
+    y = math.radians(b[0] - a[0])
+    return math.hypot(x, y) * 6371000
+
+
+# Reads the location from the router and forwards it to the Tuya cloud
+class Location:
+    def __init__(self, config, cloud=None):
+        self.host     = config.get('TUYA_LOCATION_HOST', '')
+        self.file     = config.get('TUYA_LOCATION_FILE', '/tmp/location')
+        self.interval = get_number(config, 'TUYA_LOCATION_INTERVAL', '600', 60, convert=float)
+        try:
+            self.position = parse_location(config.get('TUYA_LOCATION_DEFAULT', '51 10'))
+        except ValueError as e:
+            raise ConfigError(f"TUYA_LOCATION_DEFAULT: {e}")
+        self.known  = False  # Set after the first successful reading
+        self.cloud  = cloud
+        self.sent   = None   # Last position sent to the cloud
+        self.errors = {}
+
+    def start(self):
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            self.poll()
+            time.sleep(self.interval)
+
+    # Execute a function, only log an error if it is not the same as before
+    def attempt(self, name, function):
+        try:
+            function()
+            if self.errors.pop(name, None):
+                log.info(f"{name}: working again")
+        except Exception as e:
+            if self.errors.get(name) != str(e):
+                log.warning(f"{name}: {e}")
+            self.errors[name] = str(e)
+
+    def poll(self):
+        if not self.host:
+            return
+        self.attempt("Reading the location", self.read)
+        if self.cloud and self.known and (not self.sent or distance(self.sent, self.position) >= MIN_DISTANCE):
+            self.attempt("Updating the Tuya home", self.update_cloud)
+
+    def read(self):
+        try:
+            result = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', self.host, f'cat {self.file}'],
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            raise IOError("ssh timeout")
+        if result.returncode != 0:
+            raise IOError(result.stderr.strip() or f"ssh exit code {result.returncode}")
+        position = parse_location(result.stdout)
+        if not self.known or distance(position, self.position) >= MIN_DISTANCE:
+            log.info(f"Location: {position[0]} {position[1]}")
+            self.position = position
+        self.known = True
+
+    def update_cloud(self):
+        position = self.position
+        place    = self.cloud.update_home(position)
+        self.sent = position
+        log.info(f"Tuya home updated: {place}")
+
+
+#----------------------------
+# Tuya cloud
+#----------------------------
+
+def http_request(url, method='GET', headers={}, body=None):
+    request = urllib.request.Request(url, method=method, headers=headers, data=body.encode() if body else None)
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.loads(response.read())
+
+
+# Return "<town>, <country>"
+def place_name(position):
+    try:
+        address = http_request(f'{ADDRESS_URL}?format=jsonv2&zoom=14&addressdetails=1&lat={position[0]}&lon={position[1]}',
+                               headers={'User-Agent': USER_AGENT}).get('address', {})
+    except Exception as e:
+        log.warning(f"Failed to look up the place name: {e}")
+        address = {}
+    town  = next((address[k] for k in ('city', 'town', 'village', 'municipality', 'county') if address.get(k)), None)
+    parts = [part for part in (town, address.get('country')) if part]
+    return ', '.join(parts) or 'Current location'
+
+
+class Cloud:
+    def __init__(self, config, keys):
+        if len(keys.get('cloud', [])) != 2 or len(keys.get('home', [])) != 1:
+            raise ConfigError(f"TUYA_CLOUD requires in {KEY_FILE}: cloud <access id> <access secret>, home <home id>")
+        self.access_id, self.secret = keys['cloud']
+        self.home_id   = keys['home'][0]
+        self.home_name = config.get('TUYA_HOME_NAME', 'Home')
+        self.url       = config.get('TUYA_CLOUD_URL', 'https://openapi.tuyaeu.com')
+
+    def request(self, method, path, body='', token=''):
+        now       = str(int(time.time() * 1000))
+        text      = f'{self.access_id}{token}{now}{method}\n{hashlib.sha256(body.encode()).hexdigest()}\n\n{path}'
+        signature = hmac.new(self.secret.encode(), text.encode(), hashlib.sha256).hexdigest().upper()
+        headers   = {'client_id': self.access_id, 'sign': signature, 't': now, 'sign_method': 'HMAC-SHA256',
+                     'Content-Type': 'application/json'}
+        if token:
+            headers['access_token'] = token
+        response = http_request(self.url + path, method, headers, body)
+        if response.get('success') is not True:
+            raise IOError(f"{method} {path.split('?')[0]}: {response.get('code')} {response.get('msg')}")
+        return response.get('result')
+
+    # Set the location of the Tuya home, return the name of the place
+    def update_home(self, position):
+        place = place_name(position)
+        token = self.request('GET', '/v1.0/token?grant_type=1')['access_token']
+        body  = json.dumps({'name': self.home_name, 'geo_name': place, 'lat': position[0], 'lon': position[1]})
+        self.request('PUT', f'/v1.0/homes/{self.home_id}', body, token)
+        return place
+
+
+#----------------------------
+# Brightness schedule
+#----------------------------
+
+# Return the sunrise and sunset as Unix time for the solar day around the given time
+# Algorithm: NOAA solar calculator, low accuracy version (error below 5 minutes in Europe)
+def sun_times(now, position):
+    lat, lon = position
+    day      = (now + lon * 240) // 86400  # Local solar date
+    g        = 2 * math.pi / 365 * (time.gmtime(day * 86400).tm_yday - 1)
+    equation = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g)
+                         - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+    decl     = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g) - 0.006758 * math.cos(2 * g)
+                + 0.000907 * math.sin(2 * g) - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
+    phi  = math.radians(max(-89.9, min(89.9, lat)))
+    c    = math.cos(math.radians(90.833)) / (math.cos(phi) * math.cos(decl)) - math.tan(phi) * math.tan(decl)
+    half = 240 * math.degrees(math.acos(max(-1.0, min(1.0, c))))  # Polar night: 0, midnight sun: 12 hours
+    noon = day * 86400 + 43200 - lon * 240 - equation * 60
+    return noon - half, noon + half
+
+
+def is_valid_schedule(s):
+    return (len(s) == 13 and s[0] in (0, 1) and all(0 <= level <= 5 for level in s[1:5])
+            and all(0 <= hour <= 23 for hour in s[5::2]) and all(0 <= minute <= 59 for minute in s[6::2]))
+
+
+class Brightness:
+    def __init__(self, config):
+        self.bright, self.dim, self.night = (get_number(config, f'F900A_BRIGHTNESS_{key}', default, 0, 5)
+                                             for key, default in (('DAY', '4'), ('DIM', '3'), ('NIGHT', '1')))
+        self.sunrise_offset = get_number(config, 'F900A_SUNRISE_OFFSET', '60', -720, 720)
+        self.sunset_offset  = get_number(config, 'F900A_SUNSET_OFFSET', '-60', -720, 720)
+        self.night_start    = get_time(config, 'F900A_NIGHT_START', '23:00')
+        self.night_end      = get_time(config, 'F900A_NIGHT_END', '08:00')
+        # End of the last night and start of the next night in minutes relative to noon
+        self.day_start = (self.night_end - 720) % 1440 - 1440
+        self.day_end   = (self.night_start - 720) % 1440
+        if self.day_end - self.day_start >= 1440:
+            raise ConfigError("F900A_NIGHT_START, F900A_NIGHT_END: the night must not be empty or include noon")
+
+    # Return the schedule for the current day
+    def schedule(self, now, position):
+        date  = time.localtime(now)
+        noon  = time.mktime((date.tm_year, date.tm_mon, date.tm_mday, 12, 0, 0, 0, 0, -1))
+        sunrise, sunset = sun_times(noon, position)
+        # First and last minute of the bright part of the day relative to noon, outside of the night
+        start = max(round((sunrise - noon) / 60) + self.sunrise_offset, self.day_start, -720)
+        end   = min(round((sunset - noon) / 60) + self.sunset_offset, self.day_end, 720) - 1
+        level = self.bright
+        if start > end:  # The sun is not up for long enough, e.g. during winter in the far north
+            start, end, level = 0, 0, self.dim
+
+        minute = date.tm_hour * 60 + date.tm_min
+        if (minute - self.night_start) % 1440 < (self.night_end - self.night_start) % 1440:
+            current = self.night
+        else:
+            current = level if start <= minute - 720 <= end else self.dim
+
+        times = (start + 720, end + 720, self.night_start, (self.night_end - 1) % 1440)
+        return [1, current, self.dim, level, self.night] + [value for t in times for value in divmod(t, 60)]
+
+
+def format_schedule(s):
+    return (f"level {s[3]} from {s[5]}:{s[6]:02d} to {s[7]}:{s[8]:02d}, "
+            f"level {s[4]} from {s[9]}:{s[10]:02d} to {s[11]}:{s[12]:02d}, otherwise level {s[2]}")
+
+
+#----------------------------
+# F900A Smart Weather Clock
+#----------------------------
+
+class Rejected(Exception):
+    pass
+
+
+class Clock:
+    def __init__(self, config, keys, location):
+        self.name     = config.get('F900A_NAME', 'Clock')
+        self.address  = config['F900A_ADDRESS']
+        self.protocol = get_number(config, 'F900A_PROTOCOL', '3.5', convert=float)
+        self.location = location
+        if len(keys.get(self.name, [])) != 2:
+            raise ConfigError(f"Missing in {KEY_FILE}: {self.name} <device id> <local key>")
+        self.device_id, self.key = keys[self.name]
+
+        self.brightness = Brightness(config) if get_number(config, 'F900A_AUTO_BRIGHTNESS', '0', 0, 1) else None
+        self.settings   = {}  # {name: (data point, value)}
+        for name, (dp, values) in F900A_SETTINGS.items():
+            text = config.get(f'F900A_{name}', '')
+            if text:
+                if text not in values:
+                    raise ConfigError(f"Invalid value: F900A_{name} = {text} (allowed: {', '.join(values)})")
+                self.settings[name] = (dp, values[text])
+        self.tinytuya  = self.load_library()
+        self.confirmed = None  # Last schedule confirmed by the clock
+        self.retry     = {}    # {name: earliest time of the next attempt}
+
+    @staticmethod
+    def load_library():
+        try:
+            import colorsys
+        except ImportError:
+            # Missing in Venus OS, tinytuya only needs it for controlling lights
+            sys.modules['colorsys'] = types.ModuleType('colorsys')
+        try:
+            import tinytuya
+        except ImportError as e:
+            raise ConfigError(f"{e}, call: git submodule update --init")
+        return tinytuya
+
+    # Execute a command, return the data points contained in the response
+    def request(self, function):
+        device = self.tinytuya.Device(self.device_id, self.address, self.key,
+                                      version=self.protocol, connection_timeout=5)
+        device.set_socketRetryLimit(1)
+        try:
+            response = function(device)
+        finally:
+            device.close()
+        if not isinstance(response, dict) or 'dps' not in response:
+            error = response.get('Error') if isinstance(response, dict) else None
+            raise IOError(error or "no response")
+        return response['dps']
+
+    # Return temperature and humidity, raises an exception upon failure
+    def read(self):
+        try:
+            dps         = self.request(lambda device: device.status())
+            temperature = dps.get(DP_TEMPERATURE)
+            if temperature is None:
+                raise IOError("response doesn't contain a temperature")
+        except Exception:
+            self.confirmed = None  # The clock might have been restarted, send the schedule again
+            raise
+        for name, (dp, value) in self.settings.items():
+            if dp in dps and dps[dp] != value:
+                self.apply(name, lambda: self.write_setting(name, dp, dps[dp], value))
+        if self.brightness:
+            self.apply('Brightness', self.write_schedule)
+        return temperature / 10.0, dps.get(DP_HUMIDITY)
+
+    # A failure must not affect the temperature, the next attempt follows after the next reading
+    def apply(self, name, function):
+        if time.monotonic() < self.retry.get(name, 0):
+            return
+        try:
+            function()
+        except Rejected as e:
+            log.error(f"{name}: {e}")
+            self.retry[name] = time.monotonic() + RETRY_REJECTED
+        except Exception as e:
+            log.warning(f"{name}: {e}")
+
+    def write_setting(self, name, dp, old, value):
+        response = self.request(lambda device: device.set_value(dp, value))
+        if response.get(dp) != value:
+            raise Rejected(f"clock doesn't accept {value}: {response}")
+        log.info(f"{name}: {old} -> {value}")
+
+    def write_schedule(self):
+        schedule = self.brightness.schedule(time.time(), self.location.position)
+        # The current level is up to the clock
+        if self.confirmed and self.confirmed[2:] == schedule[2:]:
+            return
+        if not is_valid_schedule(schedule):
+            raise Rejected(f"invalid schedule not sent: {schedule}")
+        data     = base64.b64encode(bytes(schedule)).decode()
+        response = self.request(lambda device: device.set_value(DP_SCHEDULE, data))
+        if DP_SCHEDULE not in response:
+            raise IOError(f"schedule not confirmed: {response}")
+        reply = list(base64.b64decode(response[DP_SCHEDULE]))
+        if reply[:1] + reply[2:] != schedule[:1] + schedule[2:]:
+            raise Rejected(f"clock returned another schedule: {reply} instead of {schedule}")
+        self.confirmed = schedule
+        log.info(f"Brightness: {format_schedule(schedule)}")
+
+
+def main():
+    dry_run = sys.argv[1:] == ['-n']
+    if sys.argv[1:] and not dry_run:
+        print("Usage: tuya-daemon [-n]", file=sys.stderr)
+        return 2
+
+    config = read_config()
+    if dry_run:
+        logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
+    else:
+        setup_logging(config, 'tuya-daemon')
+        log.info("Tuya daemon started")
+    logging.getLogger('tinytuya').setLevel(logging.CRITICAL)
+
+    try:
+        os.environ['TZ'] = config.get('TUYA_TIME_ZONE', 'Europe/Berlin')
+        time.tzset()
+        if dry_run:
+            location = Location(config)
+            location.poll()
+            now   = time.time()
+            times = [time.strftime('%H:%M', time.localtime(t)) for t in sun_times(now, location.position)]
+            print(f"Location: {location.position[0]} {location.position[1]}, sunrise {times[0]}, sunset {times[1]}")
+            print(f"Schedule: {format_schedule(Brightness(config).schedule(now, location.position))}")
+            return 0
+
+        if not config.get('F900A_ADDRESS'):
+            raise ConfigError("No device configured (F900A_ADDRESS)")
+        keys     = read_keys()
+        cloud    = Cloud(config, keys) if get_number(config, 'TUYA_CLOUD', '0', 0, 1) else None
+        location = Location(config, cloud)
+        clock    = Clock(config, keys, location)
+        kind     = config.get('F900A_TEMPERATURE_TYPE', 'room')
+        if kind not in TEMPERATURE_TYPES:
+            raise ConfigError(f"Invalid value: F900A_TEMPERATURE_TYPE = {kind} (allowed: {', '.join(TEMPERATURE_TYPES)})")
+        sensor = dict(name=clock.name, instance=get_number(config, 'F900A_INSTANCE', '32', 0),
+                      type=TEMPERATURE_TYPES[kind], connection=f'tuya {clock.address}', source=clock,
+                      interval=get_number(config, 'F900A_INTERVAL', '60', 10, convert=float),
+                      offset=get_number(config, 'F900A_TEMPERATURE_OFFSET', '0', convert=float))
+        timeout = get_number(config, 'SENSOR_TIMEOUT', '300', convert=float)
+    except ConfigError as e:
+        log.error(e)
+        if not dry_run:
+            time.sleep(60)  # Avoid being restarted in a fast loop by the service supervisor
+        return 1
+
+    location.start()
+    run_sensors([sensor], timeout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

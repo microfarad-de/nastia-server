@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 #
-# Sensor daemon, publishes temperature/humidity sensors on the D-Bus of
+# Sensor daemon, publishes temperature sensors on the D-Bus of
 # Victron Venus OS
 #
 # This source file is part of the following repository:
@@ -30,74 +30,23 @@
 # - Sensors are configured in nastia-server.conf, see SENSOR
 # - Supported sensor types:
 #     file: reads the temperature from a file
-#     tuya: reads a Tuya device via the local network using tinytuya, no internet connection is required
-# - Tuya device IDs and local keys are stored in etc/sensor-daemon.local, one device per line:
-#     <name> <device id> <local key>
-#   This is a separate file since nastia-server.local is evaluated by the shell scripts,
-#   thus special characters within a key could break them.
+# - Tuya devices are handled by tuya-daemon
 
 import logging
-import logging.handlers
 import os
 import re
 import sys
-import threading
 import time
-import types
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..'))
-sys.path.insert(1, os.path.join(ROOT, 'opt/tinytuya'))
-sys.path.insert(1, '/opt/victronenergy/dbus-systemcalc-py/ext/velib_python')
+sys.path.insert(1, os.path.join(ROOT, 'lib'))
 
-CONFIG_FILE = os.path.join(ROOT, 'etc/nastia-server')        # .conf and .local
-KEY_FILE    = os.path.join(ROOT, 'etc/sensor-daemon.local')  # Tuya device IDs and local keys
+from venus_sensor import ConfigError, TEMPERATURE_TYPES, read_config, run_sensors, setup_logging
 
 # Maximum age in seconds of the file specified by the alive option
 ALIVE_MAX_AGE = 60
 
-# Tuya data points
-DP_TEMPERATURE = '1'  # 0.1 degrees Celsius
-DP_HUMIDITY    = '2'  # %
-
-# Victron temperature types
-TEMPERATURE_TYPES = {'battery': 0, 'fridge': 1, 'generic': 2, 'room': 3, 'outdoor': 4}
-
-STATUS_OK           = 0
-STATUS_DISCONNECTED = 1
-
 log = logging.getLogger('sensor-daemon')
-
-
-class ConfigError(Exception):
-    pass
-
-
-# Parse the configuration files, the .local file has priority (see lib/config.sh)
-def read_config():
-    config = {}
-    for ext in ('.conf', '.local'):
-        try:
-            with open(CONFIG_FILE + ext) as f:
-                lines = f.read().splitlines()
-        except FileNotFoundError:
-            continue
-        for line in lines:
-            key, sep, value = line.partition('=')
-            if sep and not key.strip().startswith('#'):
-                config[key.strip()] = value.split('#')[0].strip().strip('"')
-    return config
-
-
-# Return {name: (device id, local key)}
-def read_keys():
-    try:
-        with open(KEY_FILE) as f:
-            lines = [line.split() for line in f if line.strip() and not line.startswith('#')]
-    except FileNotFoundError:
-        raise ConfigError(f"{KEY_FILE} not found")
-    if any(len(fields) != 3 for fields in lines):
-        raise ConfigError(f"Invalid line in {KEY_FILE}, expected: <name> <device id> <local key>")
-    return {name: (device_id, key) for name, device_id, key in lines}
 
 
 # Reads the temperature from a file
@@ -121,50 +70,7 @@ class FileSource:
             return round(float(f.read()) * self.scale, 1), None
 
 
-# Reads a Tuya temperature/humidity sensor
-class TuyaSource:
-    OPTIONS = {'protocol': float}
-
-    def __init__(self, name, address, protocol=3.3):
-        self.address  = address
-        self.protocol = protocol
-        self.tinytuya = self.load_library()
-        keys = read_keys()
-        if name not in keys:
-            raise ConfigError(f"No local key found for {name} in {KEY_FILE}")
-        self.device_id, self.key = keys[name]
-
-    @staticmethod
-    def load_library():
-        try:
-            import colorsys
-        except ImportError:
-            # Missing in Venus OS, tinytuya only needs it for controlling lights
-            sys.modules['colorsys'] = types.ModuleType('colorsys')
-        try:
-            import tinytuya
-        except ImportError as e:
-            raise ConfigError(f"{e}, call: git submodule update --init")
-        return tinytuya
-
-    def read(self):
-        connection = self.tinytuya.Device(self.device_id, self.address, self.key,
-                                          version=self.protocol, connection_timeout=5)
-        connection.set_socketRetryLimit(1)
-        try:
-            response = connection.status()
-        finally:
-            connection.close()
-        if not isinstance(response, dict) or 'dps' not in response:
-            error = response.get('Error') if isinstance(response, dict) else None
-            raise IOError(error or "no response")
-        temperature = response['dps'].get(DP_TEMPERATURE)
-        if temperature is None:
-            raise IOError("response doesn't contain a temperature")
-        return temperature / 10.0, response['dps'].get(DP_HUMIDITY)
-
-
-SOURCES = {'file': FileSource, 'tuya': TuyaSource}
+SOURCES = {'file': FileSource}
 
 
 # Parse a sensor configuration:
@@ -215,87 +121,9 @@ def read_sensors(config):
     return sensors
 
 
-# Polls a sensor in the background and publishes its values on the D-Bus
-class Sensor:
-    def __init__(self, config, timeout, create_service, call_soon):
-        self.name      = config['name']
-        self.source    = config['source']
-        self.interval  = config['interval']
-        self.offset    = config['offset']
-        self.timeout   = timeout
-        self.call_soon = call_soon      # Executes a function in the main thread
-        self.last_read = time.monotonic()
-        self.connected = None
-        self.service   = create_service(config)
-
-    def start(self):
-        threading.Thread(target=self.run, daemon=True).start()
-
-    def run(self):
-        while True:
-            self.poll()
-            time.sleep(self.interval)
-
-    def poll(self):
-        try:
-            temperature, humidity = self.source.read()
-            values, error = (round(temperature + self.offset, 2), humidity), None
-        except Exception as e:
-            values, error = None, e
-        self.call_soon(self.update, values, error)
-
-    # Keep the last values during short interruptions
-    def update(self, values, error):
-        if values is not None:
-            self.last_read = time.monotonic()
-            if self.connected is not True:
-                log.info(f"{self.name} connected: {values[0]} °C" + (f", {values[1]} %" if values[1] is not None else ""))
-            self.connected = True
-            self.publish(values[0], values[1], STATUS_OK)
-        elif self.connected is not False and time.monotonic() - self.last_read >= self.timeout:
-            log.warning(f"{self.name} disconnected: {error}")
-            self.connected = False
-            self.publish(None, None, STATUS_DISCONNECTED)
-        return False
-
-    def publish(self, temperature, humidity, status):
-        with self.service as s:
-            s['/Temperature'] = temperature
-            s['/Humidity']    = humidity
-            s['/Status']      = status
-            s['/Connected']   = 1 if status == STATUS_OK else 0
-
-
-# Create a Victron temperature sensor
-def create_service(config):
-    import dbus
-    from vedbus import VeDbusService
-    name = f"com.victronenergy.temperature.{re.sub(r'[^a-z0-9]', '_', config['name'].lower())}"
-    # Each service requires its own D-Bus connection
-    service = VeDbusService(name, dbus.SystemBus(private=True), register=False)
-    service.add_path('/Mgmt/ProcessName', os.path.realpath(__file__))
-    service.add_path('/Mgmt/ProcessVersion', '1.0')
-    service.add_path('/Mgmt/Connection', config['connection'])
-    service.add_path('/DeviceInstance', config['instance'])
-    service.add_path('/ProductId', 0)
-    service.add_path('/ProductName', 'Temperature sensor')
-    service.add_path('/CustomName', config['name'])
-    service.add_path('/Connected', 0)
-    service.add_path('/Status', STATUS_DISCONNECTED)
-    service.add_path('/TemperatureType', config['type'])
-    service.add_path('/Temperature', None)
-    service.add_path('/Humidity', None)
-    service.register()
-    return service
-
-
 def main():
-    config  = read_config()
-    log_dir = config.get('LOG_DIR', '/var/log/nastia-server')
-    handler = logging.handlers.WatchedFileHandler(os.path.join(log_dir, 'sensor-daemon.log'))
-    logging.Formatter.converter = time.gmtime
-    logging.basicConfig(level=logging.INFO, handlers=[handler],
-                        format='%(asctime)s UTC: [%(levelname)s] %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
+    config = read_config()
+    setup_logging(config, 'sensor-daemon')
     log.info("Sensor daemon started")
 
     try:
@@ -308,13 +136,7 @@ def main():
         time.sleep(60)  # Avoid being restarted in a fast loop by the service supervisor
         return 1
 
-    from dbus.mainloop.glib import DBusGMainLoop
-    from gi.repository import GLib
-    DBusGMainLoop(set_as_default=True)
-
-    for sensor in sensors:
-        Sensor(sensor, timeout, create_service, GLib.idle_add).start()
-    GLib.MainLoop().run()
+    run_sensors(sensors, timeout)
     return 0
 
 
