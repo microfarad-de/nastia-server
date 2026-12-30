@@ -10654,7 +10654,7 @@
         "z": "fc670f602d442a02",
         "group": "87a251b1b078a4c3",
         "name": "Sensor battery",
-        "label": "Votage",
+        "label": "Voltage",
         "tooltip": "",
         "order": 28,
         "width": 3,
