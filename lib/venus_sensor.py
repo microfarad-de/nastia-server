@@ -39,7 +39,7 @@ CONFIG_FILE = os.path.join(ROOT, 'etc/nastia-server')  # .conf and .local
 VICTRON_SETTINGS = '/data/conf/settings.xml'
 
 # Victron temperature types
-TEMPERATURE_TYPES = {'battery': 0, 'fridge': 1, 'generic': 2, 'room': 3, 'outdoor': 4}
+TEMPERATURE_TYPES = {'battery': 0, 'fridge': 1, 'generic': 2, 'room': 3, 'outdoor': 4, 'water_heater': 5, 'freezer': 6}
 
 STATUS_OK           = 0
 STATUS_DISCONNECTED = 1
